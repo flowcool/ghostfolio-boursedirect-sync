@@ -12,6 +12,7 @@ from ghostfolio_boursedirect_sync.activity_review import (
     atomic_yaml,
     file_bytes,
     fingerprint,
+    open_lock,
     read_yaml,
     safe_path,
 )
@@ -104,7 +105,7 @@ def confirm_action_notification(plan: ActionNotificationPlan) -> bool:
     try:
         safe_path(path, plan["inputs"])
         safe_path(lock, plan["inputs"])
-        fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        fd = open_lock(lock)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if file_bytes(path) != plan["original"]:
             raise RuntimeError("Required-action delivery generation changed")

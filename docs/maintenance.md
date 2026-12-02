@@ -50,8 +50,8 @@ The same financial checks apply to folder and Paperless sources.
 
 Set `ACTIVITY_REVIEW_FILE=/review/activities.yaml` to retain proposals and
 recovery evidence. The container runs as UID/GID `10001`. The parent directory
-must already exist, belong to that user and have mode `0700`. Review files and
-companions require mode `0600`. Keep the entire directory between runs. The
+must already exist, belong to that user and have mode `0750` or `0700` (no group write, no other access). Review files and
+companions are written with mode `0640` and rejected with group write, group execute or any other access. Keep the entire directory between runs. The
 connector rejects links, input overlap, unsafe permissions and concurrent edits
 with `review_unavailable` before financial writes. Paperless stays read only.
 
