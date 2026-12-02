@@ -15,6 +15,8 @@ revision=${APP_REVISION:-unknown}
 if [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then revision=unknown; fi
 printf 'ghostfolio-boursedirect-sync version %s — commit %s\n' "${APP_VERSION:-dev}" "${revision:0:12}"
 
+umask 027
+
 if [ -n "${CRON:-}" ]; then
     # Five numeric cron fields only; never interpolate an environment command.
     if [[ ! "${CRON:-}" =~ ^[0-9*/,-]+([[:blank:]][0-9*/,-]+){4}$ ]]; then

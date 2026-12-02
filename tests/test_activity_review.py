@@ -13,7 +13,11 @@ def test_private_review_roundtrip_detects_concurrent_operator_edit(tmp_path):
     try:
         review.publish_review(state, {"version": 1, "proposals": {}})
         assert review.read_yaml(path.read_bytes())["version"] == 3
-        assert path.stat().st_mode & 0o777 == 0o600
+        assert path.stat().st_mode & 0o777 == 0o640
+        for companion in (".state.yaml", ".journal.yaml", ".lock"):
+            companion_path = type(path)(str(path) + companion)
+            if companion_path.exists():
+                assert companion_path.stat().st_mode & 0o777 == 0o640
         path.write_bytes(path.read_bytes() + b"\n")
         with pytest.raises(RuntimeError):
             review.assert_unchanged(state)
@@ -21,7 +25,7 @@ def test_private_review_roundtrip_detects_concurrent_operator_edit(tmp_path):
         review.close_review(state)
 
 
-@pytest.mark.parametrize("kind", ["public-parent", "public-file", "symlink", "missing", "hardlink", "overlap"])
+@pytest.mark.parametrize("kind", ["public-parent", "group-write-parent", "public-file", "group-write-file", "symlink", "missing", "hardlink", "overlap"])
 def test_unsafe_review_paths_fail_before_financial_work(tmp_path, kind):
     source = tmp_path / "source.yaml"
     source.write_text("version: 1")
@@ -29,6 +33,11 @@ def test_unsafe_review_paths_fail_before_financial_work(tmp_path, kind):
     path = tmp_path / "review.yaml"
     if kind == "public-parent":
         tmp_path.chmod(0o755)
+    elif kind == "group-write-parent":
+        tmp_path.chmod(0o770)
+    elif kind == "group-write-file":
+        path.write_text("version: 1")
+        path.chmod(0o660)
     elif kind == "public-file":
         path.write_text("version: 1")
         path.chmod(0o644)
@@ -196,3 +205,18 @@ def test_legacy_migration_requires_reproducible_pdf_hash_inputs():
     row["fee"] = 3
     blocked, _ = review.refresh_proposals({}, missing_events, [row], {"TESTACCOUNT": "target"})
     assert not next(iter(blocked.values()))["actionable"]
+
+
+def test_group_readable_parent_is_accepted_and_files_are_0640_under_any_umask(tmp_path):
+    tmp_path.chmod(0o750)
+    old = os.umask(0o077)
+    try:
+        state = review.open_review(str(tmp_path / "review.yaml"), [])
+        try:
+            review.publish_review(state, {"version": 1, "proposals": {}})
+        finally:
+            review.close_review(state)
+    finally:
+        os.umask(old)
+    for name in ("review.yaml", "review.yaml.lock", "review.yaml.state.yaml"):
+        assert (tmp_path / name).stat().st_mode & 0o777 == 0o640

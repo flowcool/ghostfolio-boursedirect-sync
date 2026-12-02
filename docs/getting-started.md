@@ -32,7 +32,7 @@ tar -xzf "ghostfolio-boursedirect-sync-v$version.tar.gz"
 cd "ghostfolio-boursedirect-sync-v$version"
 cp .env.example .env
 chmod 600 .env
-sudo install -d -m 0700 -o 10001 -g 10001 review
+sudo install -d -m 0750 -o 10001 -g 10001 review
 ```
 
 Require the archive checksum to report `OK`. Stop if a download or verification
@@ -149,7 +149,7 @@ prove opening holdings or complete broker history.
 
 The review directory belongs to UID/GID 10001. Read its private YAML with
 `sudo less review/activities.yaml`. Edit only `decision` with
-`sudoedit review/activities.yaml` between runs. Retain owner 10001 and mode 0600.
+`sudoedit review/activities.yaml` between runs. Retain owner 10001 and mode 0640 or 0600.
 Keep the file and every companion together. A `yes` cannot bypass missing proof,
 source stops or pending financial uncertainty. Profile `off` disables automatic
 profiles; manual approved work, proved TTF corrections and recovery can still run.

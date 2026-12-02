@@ -103,12 +103,13 @@ def safe_path(path: Path, inputs: Sequence[Path]) -> None:
     if not path.parent.is_dir():
         raise RuntimeError("Review parent directory is missing")
     parent = path.parent.stat()
-    if parent.st_uid != os.getuid() or stat.S_IMODE(parent.st_mode) != 0o700:
-        raise RuntimeError("Review parent requires owner-only 0700 permissions")
+    parent_mode = stat.S_IMODE(parent.st_mode)
+    if parent.st_uid != os.getuid() or parent_mode & 0o700 != 0o700 or parent_mode & 0o027:
+        raise RuntimeError("Review parent requires 0750 or 0700 permissions")
     if path.exists():
         info = path.stat()
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & 0o077 or info.st_nlink != 1
+                or info.st_mode & 0o037 or info.st_nlink != 1
                 or not info.st_mode & 0o400 or not info.st_mode & 0o200):
             raise RuntimeError("Review files require private readable writable regular files")
     for source in inputs:
@@ -275,7 +276,7 @@ def open_review(filename: str, input_files: Sequence[str], *, rebuild: bool = Fa
     inputs = [Path(item).absolute() for item in input_files]
     for target in (path, state_path, journal_path, lock_path):
         safe_path(target, inputs)
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    fd = open_lock(lock_path)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         original, journal_original = file_bytes(path), file_bytes(journal_path)
@@ -329,10 +330,21 @@ def assert_unchanged(state: ReviewState) -> None:
             raise RuntimeError("Review or journal changed during this run; writes blocked")
 
 
+def open_lock(path: Path) -> int:
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o640)
+    try:
+        os.fchmod(fd, 0o640)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def atomic_bytes(path: Path, data: bytes) -> bytes:
     fd, temporary = tempfile.mkstemp(prefix=".activity-review-", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
+            os.fchmod(stream.fileno(), 0o640)
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
