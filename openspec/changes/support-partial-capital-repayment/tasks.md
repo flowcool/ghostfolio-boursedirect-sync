@@ -10,5 +10,5 @@
 
 ## 3. Qualify the Candidate
 
-- [ ] 3.1 Simulate with `docker compose run --rm importer` in the empty and golden Ghostfolio labs. Use the retained PDF. Confirm the existing BUY scenario and the Prosus dividend fields.
-- [ ] 3.2 Use `docker compose run --rm -e DRY_RUN=0 importer` inside each reserved lab. Exercise the mix of new and already imported activities. In the golden lab, import the coupon with the prior connector on the same notice or restore its proved activity. Confirm the exact Prosus activity, one ordinary coupon, and zero new activities on repeat. Retain the proof for the candidate image digest. Use that digest for authorized release and Infra handoff.
+- [x] 3.1 Simulate with the native one-shot container and `--rm` in the empty and golden Ghostfolio labs. Use the retained PDFs. Confirm the existing BUY scenario and the Prosus dividend fields.
+- [x] 3.2 Run the same local candidate with `DRY_RUN=0` and `--rm` inside each reserved lab. In the golden lab, import the coupon with the prior connector on the same notice. Confirm the exact Prosus activity, one ordinary coupon, and zero new activities on repeat. Retain the proof for the immutable local image ID. Qualify the exact registry digest before an authorized release and Infra handoff.
