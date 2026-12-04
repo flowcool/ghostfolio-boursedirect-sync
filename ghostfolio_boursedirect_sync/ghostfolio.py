@@ -54,6 +54,10 @@ def activity_is_active(value: object) -> bool:
     return active
 
 
+def identity_marker(comment: str) -> str:
+    return comment.partition("\n")[0]
+
+
 def parse_identity(comment: str, kind: str) -> bool:
     """IBKR ghostfolio.py:76; BD v1/v2 remain legacy manual-match evidence."""
     if not comment.startswith("BD#v"):
@@ -162,7 +166,7 @@ def index_existing_activities(data: object, *, now: datetime | None = None) -> A
         )
         rows.append(row)
         if owned:
-            identities[comment.split("\n", 1)[0]].append(row)
+            identities[identity_marker(comment)].append(row)
         if row.active and kind in ("BUY", "SELL"):
             key = (account_id, symbol)
             previous = positions[key]
@@ -316,16 +320,14 @@ def import_activities(settings: Settings, token: str, activities: Sequence[Activ
         confirmed = read_activities(settings, token)
     except RuntimeError:
         raise RuntimeError("import_unconfirmed") from None
-    by_comment: dict[str, list[ExistingActivity]] = defaultdict(list)
-    for row in confirmed.rows:
-        by_comment[row.comment].append(row)
     for activity in rows:
-        matches = by_comment.get(activity.comment, [])
+        matches = confirmed.identities.get(identity_marker(activity.comment), ())
         if len(matches) != 1:
             raise RuntimeError("import_unconfirmed")
         row = matches[0]
         if not (
-            row.account_id == activity.account_id
+            row.comment == activity.comment
+            and row.account_id == activity.account_id
             and row.type == activity.type
             and row.symbol == activity.symbol
             and row.data_source == activity.data_source

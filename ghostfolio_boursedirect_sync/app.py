@@ -4,9 +4,9 @@ import json
 import logging
 import os
 import re
-from collections import Counter
 from dataclasses import replace
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 from ghostfolio_boursedirect_sync import (
@@ -29,10 +29,10 @@ from ghostfolio_boursedirect_sync.models import (
     DocumentReference,
     Notice,
     Statement,
-    Trade,
 )
 
 log = logging.getLogger(__name__)
+CAPITAL_REPAYMENT_ALERT = Decimal("10.00")
 
 
 def run_sync(errors: set[str], *, invalid_schedule: bool = False,
@@ -127,6 +127,13 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
             if notice.account_ref != settings.bd_account_ref:
                 other_accounts += 1
                 continue
+            large_repayments = sum(trade.operation_label is not None and trade.unit_price > CAPITAL_REPAYMENT_ALERT
+                                   for trade in notice.trades)
+            if large_repayments:
+                reason = "capital_repayment_review"
+                errors.add(reason)
+                namespace = sync.notice_namespace(notice)
+                actions.setdefault(reason, set()).update(f"{namespace}.{index}" for index in range(large_repayments))
             cash_notices.append(notice)
             if cutoff:
                 excluded_rows += document.copies * sum(t.date < cutoff for t in notice.trades)
@@ -213,28 +220,26 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
         documents: dict[str, DocumentReference] = {}
         source_documents: dict[str, set[DocumentReference]] = {}
         for document_id, notice in matching:
-            namespace = sync.notice_namespace(notice)
-            ranks: Counter[Trade] = Counter()
-            for trade in notice.trades:
-                rank = ranks[trade]
-                ranks[trade] += 1
+            for trade, namespace, rank in sync.ranked_trades(notice):
                 if (trade.isin not in mapping or trade.isin in unresolved or trade.isin in blocked
                         or (cutoff and trade.date < cutoff and trade.isin in historical_blocked)
                         or (cutoff and trade.date < cutoff and not settings.activity_review_file)):
                     continue
                 activity = sync.activity(trade, mapping, account_id, settings.bd_account_ref, namespace, rank)
+                marker = ghostfolio.identity_marker(activity.comment)
                 candidates.append(activity)
-                documents.setdefault(activity.comment, document_id)
-                source_documents.setdefault(activity.comment, set()).add(document_id)
+                documents.setdefault(marker, document_id)
+                source_documents.setdefault(marker, set()).add(document_id)
         # Resolve source copies before review. Conflicting identical identities fail closed.
         unique: dict[str, Activity] = {}
         for candidate in candidates:
-            previous = unique.get(candidate.comment)
+            marker = ghostfolio.identity_marker(candidate.comment)
+            previous = unique.get(marker)
             if previous is not None and previous != candidate:
                 raise RuntimeError("owned_activity_conflict")
             if previous is not None and previous.legacy != candidate.legacy:
                 candidate = replace(candidate, legacy=None)
-            unique[candidate.comment] = candidate
+            unique[marker] = candidate
         source_duplicates = len(candidates) - len(unique)
         log.debug("LAB_EVIDENCE %s", json.dumps({"kind": "source", "value": source}))
         notice_source.verify(settings, acquired)
@@ -248,8 +253,8 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
                 review_state = activity_review.open_review(
                     settings.activity_review_file, [p for p in (settings.mapping_file, settings.notice_dir,
                         settings.notice_waiver_file) if p])
-                evidence = {candidate.comment: [entry for entry in source
-                            if entry["id"] in source_documents[candidate.comment]] for candidate in unique.values()}
+                evidence = {marker: [entry for entry in source if entry["id"] in source_documents[marker]]
+                            for marker in unique}
                 events = activity_review.source_events(list(unique.values()), settings.bd_account_ref, evidence)
                 result = activity_review.process_review(review_state, settings, token, events, account_id=account_id,
                                                         source_check=lambda: notice_source.verify(settings, acquired))
@@ -283,20 +288,20 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
             if manual_held:
                 errors.add("review_evidence")
                 actions.setdefault("review_evidence", set()).update(manual_held)
-            for candidate in unique.values():
+            for marker, candidate in unique.items():
                 if sync.ttf_correction_matches(candidate, existing):
-                    held.add(candidate.comment)
+                    held.add(marker)
                     errors.add("review_evidence")
-                    actions.setdefault("review_evidence", set()).add(candidate.comment)
+                    actions.setdefault("review_evidence", set()).add(marker)
                     log.warning("review_evidence scope=%s; BUY held; configure ACTIVITY_REVIEW_FILE "
-                                "to retain correction evidence; independent imports continue", candidate.comment)
-        for candidate in unique.values():
+                                "to retain correction evidence; independent imports continue", marker)
+        for marker, candidate in unique.items():
             if sync.unresolved_alias_rows(candidate, existing):
-                held.add(candidate.comment)
+                held.add(marker)
                 errors.add("review_evidence")
-                actions.setdefault("review_evidence", set()).add(candidate.comment)
-                log.warning("review_evidence scope=%s; unverified symbol association; inspect mapping; no write", candidate.comment)
-        eligible = [candidate for candidate in unique.values() if candidate.comment not in held
+                actions.setdefault("review_evidence", set()).add(marker)
+                log.warning("review_evidence scope=%s; unverified symbol association; inspect mapping; no write", marker)
+        eligible = [candidate for marker, candidate in unique.items() if marker not in held
                     and (not cutoff or activity_review.instant(candidate.date).date() >= cutoff)]
         selected = sync.select_account_activities(eligible, existing)
         proposals = len(selected.activities)
@@ -316,7 +321,7 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
                     "%s document=%s date=%s type=%s symbol=%s quantity=%s "
                     "unitPrice=%s fee=%s currency=%s accountId=%s dataSource=%s comment=%s",
                     "[DRY RUN]" if settings.dry_run else "IMPORT",
-                    documents[activity.comment], activity.date, activity.type, activity.symbol,
+                    documents[ghostfolio.identity_marker(activity.comment)], activity.date, activity.type, activity.symbol,
                     activity.quantity, activity.unit_price, activity.fee, activity.currency,
                     activity.account_id, activity.data_source, activity.comment,
             )

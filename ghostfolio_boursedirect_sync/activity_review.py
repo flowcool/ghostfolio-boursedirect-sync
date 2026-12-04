@@ -26,7 +26,11 @@ import yaml
 from ghostfolio_boursedirect_sync import activity_reconciliation as reconciliation_rules
 from ghostfolio_boursedirect_sync import ghostfolio
 from ghostfolio_boursedirect_sync.activity_preservation import preserved_values
-from ghostfolio_boursedirect_sync.ghostfolio import activity_is_active, parse_identity
+from ghostfolio_boursedirect_sync.ghostfolio import (
+    activity_is_active,
+    identity_marker,
+    parse_identity,
+)
 from ghostfolio_boursedirect_sync.models import Activity, ReviewResult, Settings
 from ghostfolio_boursedirect_sync.sync import legacy_notice_identity
 
@@ -451,15 +455,16 @@ def source_events(candidates: Sequence[Activity], source: str,
                   "comment": activity.comment, "type": activity.type,
                   "currency": activity.currency, "dataSource": activity.data_source}
         legacy = legacy_notice_identity(activity)
+        marker = identity_marker(activity.comment)
         event = {"source account": source, "destination account": activity.account_id,
-                 "event": activity.comment, "payload": values, "values": plain(values),
+                 "event": marker, "payload": values, "values": plain(values),
                  "isin": activity.isin, "legacy": [legacy] if legacy else [], "legacy safe": bool(legacy),
-                 "source evidence": plain(evidence.get(activity.comment, [])),
+                 "source evidence": plain(evidence.get(marker, [])),
                  "mapping": {activity.isin: activity.symbol},
                  "brokerage": plain(activity.brokerage)}
-        if activity.comment in result and result[activity.comment]["values"] != event["values"]:
+        if marker in result and result[marker]["values"] != event["values"]:
             raise RuntimeError("owned_activity_conflict")
-        result[activity.comment] = event
+        result[marker] = event
     return result
 
 
@@ -475,7 +480,7 @@ def marker_of(row: Mapping[str, Any]) -> str | None:
     if not isinstance(comment, str) or not comment.startswith("BD#v"):
         return None
     parse_identity(comment, str(row.get("type")))
-    return comment.split("\n", 1)[0]
+    return identity_marker(comment)
 
 
 def replacement_comment(row: dict[str, Any], event: dict[str, Any]) -> str:
