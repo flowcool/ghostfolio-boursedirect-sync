@@ -9,7 +9,7 @@ import subprocess
 from collections import Counter
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal, DecimalException, localcontext
-from typing import Literal
+from typing import Final, Literal
 
 from ghostfolio_boursedirect_sync.models import (
     TTF,
@@ -21,6 +21,15 @@ from ghostfolio_boursedirect_sync.models import (
 from ghostfolio_boursedirect_sync.sync import canonical_decimal
 
 NUMBER = r"[+-]?(?:[1-9][0-9]{0,2}(?: [0-9]{3})+|[0-9]+)(?:[,.][0-9]+)?"
+CAPITAL_REPAYMENT_LABEL: Final = "AMORTISSEMENT PARTIEL"
+CAPITAL_REPAYMENT_ISIN = "NL0013654783"
+CAPITAL_REPAYMENT_ROW = re.compile(
+    rf"^\s*\d{{2}}/\d{{2}}/\d{{4}}\s+{CAPITAL_REPAYMENT_LABEL}\s+{CAPITAL_REPAYMENT_ISIN}\b"
+)
+CAPITAL_REPAYMENT_HEADER = re.compile(
+    rf"{CAPITAL_REPAYMENT_ROW.pattern}\s+.+?\s{{2,}}({NUMBER})\s*$"
+)
+CASH_COLUMN_HEADERS = re.compile(r"(Débit \(€\))[ \t]+(Crédit \(€\))")
 HEADER = re.compile(
     rf"^\s*(\d{{2}}/\d{{2}}/\d{{4}})\s+(ACHAT (?:ETRANGER|COMPTANT)|VENTE (?:ETRANGER|COMPTANT)|COUPONS)\s+"
     rf"([A-Z]{{2}}[A-Z0-9]{{9}}[0-9])\s+.+?\s{{2,}}({NUMBER})\s*$"
@@ -135,6 +144,24 @@ def checked_amounts(kind: Literal["BUY", "SELL", "DIVIDEND"], block: str, net: D
     return fields
 
 
+def capital_repayment_amount(line: str, block: str, columns: tuple[int, int] | None) -> Decimal:
+    header = CAPITAL_REPAYMENT_HEADER.fullmatch(line)
+    if header is None or columns is None:
+        raise RuntimeError("notice_unreadable")
+    debit_column, credit_column = columns
+    credit = decimal(header[1])
+    fields = checked_amounts("DIVIDEND", block, credit, "EUR")
+    quantity, price, gross = (fields[field] for field in ("QUANTITE", "PX UN.BRUT", "BRUT"))
+    with localcontext() as context:
+        context.prec = max(28, sum(len(format(value, "f")) for value in (quantity, price, gross, credit)) + 8)
+        if (header.start(1) < credit_column or line[debit_column:credit_column].strip()
+                or price <= 0 or gross != credit
+                or (quantity.copy_abs() * price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) != gross
+                or fields["COMMISSION"] != 0 or fields.get("CRED. IMPOT", Decimal(0)) != 0):
+            raise RuntimeError("amount_check_failed")
+    return credit
+
+
 def legacy_evidence(account: str, kind: str, day: str, isin: str, block: str,
                     fields: dict[str, Decimal], net: Decimal,
                     occurrences: Counter[tuple[tuple[str, str], ...]]) -> LegacyNoticeEvidence | None:
@@ -196,7 +223,7 @@ def parse_text(text: str) -> Notice:
     for line in lines:
         if ((re.search(r"\b[A-Z]{2}[A-Z0-9]{9}[0-9]\b", line)
                 or re.search(r"\b(?:ACHAT (?:COMPTANT|ETRANGER)|VENTE (?:COMPTANT|ETRANGER)|COUPONS|"
-                             r"TAXE TRANSACT FINANCIERES|DROITS DE GARDE|DIVISION)\b", line))
+                             r"TAXE TRANSACT FINANCIERES|DROITS DE GARDE|DIVISION|AMORTISSEMENT PARTIEL)\b", line))
                 and re.match(r"\s*\d{2}/\d{2}/\d{4}\s+", line) is None):
             raise RuntimeError("notice_unreadable")
     starts = [index for index, line in enumerate(lines)
@@ -208,6 +235,12 @@ def parse_text(text: str) -> Notice:
     custody_fees = 0
     inferred_brokerages = 0
     ttf_rows: list[TTF] = []
+    columns = None
+    if any(CAPITAL_REPAYMENT_ROW.match(lines[index]) for index in starts):
+        column_headers = [match for line in lines[:starts[0]]
+                          if (match := CASH_COLUMN_HEADERS.search(line)) is not None]
+        if len(column_headers) == 1:
+            columns = (column_headers[0].start(1), column_headers[0].start(2))
     for rank, index in enumerate(starts):
         end = starts[rank + 1] if rank + 1 < len(starts) else len(lines)
         block = "\n".join(lines[index + 1:end])
@@ -218,6 +251,11 @@ def parse_text(text: str) -> Notice:
             day = datetime.strptime(lines[index].strip()[:10], "%d/%m/%Y").date()
         except ValueError:
             raise RuntimeError("notice_unreadable") from None
+        if CAPITAL_REPAYMENT_ROW.match(lines[index]):
+            credit = capital_repayment_amount(lines[index], block, columns)
+            trades.append(Trade(day, CAPITAL_REPAYMENT_ISIN, Decimal(1), credit, Decimal(0),
+                                "DIVIDEND", net_cash=credit, operation_label=CAPITAL_REPAYMENT_LABEL))
+            continue
         if custody is not None:
             if any(line.strip() and not FOOTER.fullmatch(line) for line in block.splitlines()):
                 raise RuntimeError("notice_unreadable")

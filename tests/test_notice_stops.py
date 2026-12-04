@@ -19,6 +19,140 @@ def corporate_text():
     return (FIXTURES / "pdf_division_coupon.txt").read_text()
 
 
+def capital_repayment_text():
+    return (FIXTURES / "pdf_capital_repayment.txt").read_text()
+
+
+def test_capital_repayment_preserves_exact_source_cash_and_share_count():
+    from datetime import date
+
+    notice = notices.parse_text(capital_repayment_text())
+
+    coupon, payment = notice.trades
+    assert notice.stops == ()
+    assert coupon.type == "DIVIDEND" and coupon.unit_price == Decimal("33.00")
+    assert (payment.type, payment.isin, payment.date) == ("DIVIDEND", "NL0013654783", date(2026, 12, 3))
+    assert (payment.quantity, payment.unit_price, payment.fee) == (Decimal(1), Decimal("3.08"), Decimal(0))
+    assert payment.net_cash == Decimal("3.08")
+
+
+def prior_coupon_ledger():
+    # Identity produced by the previous connector on this anonymized notice.
+    coupon_id = "BD#v3#TESTACCOUNT:DIVIDEND:8886b861c43ee216.914dc7e1203ebc2f"
+    return [{"id": "prior-coupon", "accountId": "target", "date": "2026-12-03T00:00:00+00:00",
+             "type": "DIVIDEND", "quantity": 1, "unitPrice": 33, "fee": 0, "currency": "EUR",
+             "comment": coupon_id, "assetProfile": {
+                 "symbol": "EXAMPLE.PA", "dataSource": "YAHOO", "isin": "FR0000000001"}}]
+
+
+def test_capital_repayment_import_preserves_prior_coupon_and_repeats_safely(monkeypatch, caplog):
+    import logging
+
+    ledger = prior_coupon_ledger()
+    with caplog.at_level(logging.INFO):
+        code, _, written = run_notices(monkeypatch, {1: capital_repayment_text()}, dry_run=False, ledger=ledger)
+    assert code == 0 and len(written) == 1
+    payment = written[0]
+    assert payment["symbol"] == "PRX.AS"
+    assert payment["unitPrice"] == Decimal("3.08")
+    assert payment["comment"].endswith("\n\nAMORTISSEMENT PARTIEL")
+    assert [row["id"] for row in ledger].count("prior-coupon") == 1
+    assert "Cycle result: success" in caplog.text
+
+    code, _, written = run_notices(monkeypatch, {1: capital_repayment_text()}, dry_run=False, ledger=ledger)
+    assert code == 0 and written == [] and len(ledger) == 2
+
+
+def test_capital_repayment_readback_rejects_missing_payment_comment(monkeypatch, caplog):
+    code, _, written = run_notices(monkeypatch, {1: capital_repayment_text()}, dry_run=False,
+                                   ledger=prior_coupon_ledger(), drop_readback_notes=True)
+    assert code == 1 and len(written) == 1
+    assert "import_unconfirmed" in caplog.text
+
+
+@pytest.mark.parametrize(("old", "new", "error"), [
+    ("3,08\n", "-3,08\n", "amount_check_failed"),
+    ("3,08\n", "3,09\n", "amount_check_failed"),
+    ("+0,28000", "+0,29000", "amount_check_failed"),
+    ("+3,08\n", "+3,09\n", "amount_check_failed"),
+    ("COMMISSION : +0,00", "COMMISSION : +1,00", "amount_check_failed"),
+    ("CRED. IMPOT : +0,00", "CRED. IMPOT : +1,00", "amount_check_failed"),
+    ("11\n", "11\n                        TVA : +1,00\n", "amount_check_failed"),
+    ("QUANTITE : -11\n", "", "notice_unreadable"),
+])
+def test_capital_repayment_rejects_altered_payment(old, new, error, monkeypatch, caplog):
+    head, row = capital_repayment_text().split("AMORTISSEMENT PARTIEL")
+    assert old in row
+    code, _, written = run_notices(monkeypatch, {1: head + "AMORTISSEMENT PARTIEL" + row.replace(old, new, 1)},
+                                   dry_run=False)
+    assert code == 1 and written == []
+    assert f"{error} document=1" in caplog.text
+
+
+def test_capital_repayment_rejects_a_positive_amount_in_the_debit_column(monkeypatch, caplog):
+    text = capital_repayment_text()
+    line = next(line for line in text.splitlines() if "AMORTISSEMENT PARTIEL" in line)
+    debit = next(line for line in text.splitlines() if "Débit (€)" in line).index("Débit (€)")
+    debit_row = line[:debit] + "3,08"
+    code, _, written = run_notices(monkeypatch, {1: text.replace(line, debit_row)}, dry_run=False)
+    assert code == 1 and written == []
+    assert "amount_check_failed document=1" in caplog.text
+
+
+@pytest.mark.parametrize(("old", "new", "isin"), [
+    ("AMORTISSEMENT PARTIEL", "AMORTISSEMENT INCONNU", "NL0013654783"),
+    ("NL0013654783", "FR0000000001", "FR0000000001"),
+])
+def test_capital_repayment_exact_label_and_security_gate(old, new, isin):
+    notice = notices.parse_text(capital_repayment_text().replace(old, new))
+    assert [(stop.code, stop.isin) for stop in notice.stops] == [("unknown_operation", isin)]
+
+
+@pytest.mark.parametrize(("credit", "expected"), [("10,00", False), ("10,01", True)])
+def test_capital_repayment_threshold_is_nonblocking_and_redacted(credit, expected, monkeypatch, caplog):
+    from ghostfolio_boursedirect_sync import config, notify
+
+    sent = []
+    monkeypatch.setattr(config, "load_notification_config", lambda: object())
+    monkeypatch.setattr(notify, "send_notification",
+                        lambda _, title, body: sent.append((title, body)) or "sent")
+    head, row = capital_repayment_text().split("AMORTISSEMENT PARTIEL")
+    derived = (row.replace(" 3,08\n", credit + "\n", 1).replace("QUANTITE : -11", "QUANTITE : -1")
+               .replace("+0,28000", f"+{credit}000").replace("BRUT : +3,08", f"BRUT : +{credit}"))
+    text = head + "AMORTISSEMENT PARTIEL" + derived
+    ledger = []
+    code, _, written = run_notices(monkeypatch, {1: text, 2: text}, dry_run=False, ledger=ledger)
+    assert code == 0 and len(written) == 2
+    assert bool(sent) is expected
+    if expected:
+        title, body = sent[0]
+        assert title == "ghostfolio-boursedirect-sync: user action required"
+        assert body == ("Action required: capital_repayment_review count=1. "
+                        "Verify the payment form against the Bourse Direct notice.")
+        assert "Cycle result: success with user action required" in caplog.text
+
+    sent.clear()
+    caplog.clear()
+    code, _, written = run_notices(monkeypatch, {1: text, 2: text}, dry_run=False, ledger=ledger)
+    assert code == 0 and written == [] and sent == []
+    assert "Cycle result: success with user action required" not in caplog.text
+
+
+def test_capital_repayment_cash_counts_the_credit_once():
+    from datetime import date
+
+    from ghostfolio_boursedirect_sync import cash
+    from ghostfolio_boursedirect_sync.models import Statement
+
+    notice = notices.parse_text(capital_repayment_text())
+    opening, closing = date(2026, 11, 1), date(2026, 11, 30)
+    statement = Statement("TESTACCOUNT", opening, Decimal("100.00"), closing, Decimal("100.00"), ())
+
+    result = cash.calculate([statement], [notice, notice], "TESTACCOUNT")
+    assert result.amount == Decimal("136.08")
+    assert result.notices == 1
+
+
 def test_real_division_rows_do_not_hide_the_independent_coupon():
     notice = notices.parse_text(corporate_text())
     coupon, = notice.trades
@@ -28,7 +162,7 @@ def test_real_division_rows_do_not_hide_the_independent_coupon():
         ("share_count_change", "FR0000000002"), ("share_count_change", "FR0000000002")]
 
 
-def run_notices(monkeypatch, texts, done=(), *, dry_run=True):
+def run_notices(monkeypatch, texts, done=(), *, dry_run=True, ledger=None, drop_readback_notes=False):
     from ghostfolio_boursedirect_sync import app, config, ghostfolio, paperless
     from ghostfolio_boursedirect_sync.models import ActivityIndex, Settings
 
@@ -46,10 +180,27 @@ def run_notices(monkeypatch, texts, done=(), *, dry_run=True):
 
     def lookup(*args):
         resolved.append(args[-1])
-        return "EXAMPLE.PA"
+        return "PRX.AS" if args[-1] == "NL0013654783" else "EXAMPLE.PA"
 
     monkeypatch.setattr(ghostfolio, "lookup_symbol", lookup)
-    monkeypatch.setattr(ghostfolio, "import_activities", lambda _, token, rows: written.extend(rows))
+    if ledger is None:
+        monkeypatch.setattr(ghostfolio, "import_activities", lambda _, token, rows: written.extend(rows))
+    else:
+        import json
+        from types import SimpleNamespace
+
+        def post(url, **kwargs):
+            assert url == "http://ghostfolio.test/api/v1/import"
+            for row in json.loads(kwargs["data"], parse_float=Decimal)["activities"]:
+                written.append(row)
+                comment = row["comment"].partition("\n")[0] if drop_readback_notes else row["comment"]
+                ledger.append({**row, "comment": comment, "id": f"created-{len(ledger)}", "assetProfile": {
+                    "symbol": row["symbol"], "dataSource": "YAHOO", "isin": "NL0013654783"}})
+            return SimpleNamespace(status_code=201)
+
+        monkeypatch.setattr(ghostfolio, "read_activities", lambda *_: ghostfolio.index_existing_activities(
+            {"count": len(ledger), "activities": ledger}))
+        monkeypatch.setattr(ghostfolio.requests, "post", post)
     return app.main(), resolved, written
 
 
