@@ -11,9 +11,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends apt libapt-pkg7
 # SHA256 of each release binary, verified against the official release asset.
 # Renovate tracks SUPERCRONIC_VERSION. Update both sums with each version;
 # stale sums fail the build. Reuses DEGIRO renovate.json:100 regex management.
-ARG SUPERCRONIC_VERSION=v0.2.51
-ARG SUPERCRONIC_SHA256SUM_amd64=cc232108374e8e2b537045f2d5eaa1229f619db314c3ba6a14d38b35dc0aa123
-ARG SUPERCRONIC_SHA256SUM_arm64=4ae22576a78223d8ccdf5f3b3660a5cbb5288416bf0ca96afc4a36d195932b94
+ARG SUPERCRONIC_VERSION=v0.2.52
+ARG SUPERCRONIC_SHA256SUM_amd64=e618162b8c48b42027460defcfebf68349011c99c65e263a9965623a035be48f
+ARG SUPERCRONIC_SHA256SUM_arm64=24b5a952bd025cb4d49f900b9c68e3d7c525e155296b08457cb9bc6514be2a1d
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends curl && \
     curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLO "https://github.com/aptible/supercronic/releases/download/${SUPERCRONIC_VERSION}/supercronic-linux-${TARGETARCH}" && \
