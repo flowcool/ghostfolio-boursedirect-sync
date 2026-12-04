@@ -182,9 +182,8 @@ voice, no internal jargon.
 
 ## Durable work state
 
-- [v2.3.1 is released](https://github.com/flowcool/ghostfolio-boursedirect-sync/releases/tag/v2.3.1).
-  It adds clearer notice diagnostics to the folder, reconciliation, coverage
-  and cash-balance features from earlier releases.
+- [v2.3.4 is released](https://github.com/flowcool/ghostfolio-boursedirect-sync/releases/tag/v2.3.4).
+  It adds the Prosus capital repayment import and updates Debian OpenSSL.
 - Current behavior is in [notice-import](openspec/specs/notice-import/spec.md)
   and [connector-runtime](openspec/specs/connector-runtime/spec.md).
   Completed changes under `openspec/changes/archive/` are history.
