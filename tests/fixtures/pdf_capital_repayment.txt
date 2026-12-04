@@ -1,0 +1,11 @@
+  COMPTE N°                      TEST ACCOUNTEUR PEA
+
+       Date                                                            Désignation                                                             Débit (€)                               Crédit (€)
+   03/12/2026           COUPONS                              FR0000000001                ANONYMIZED EQUITY                                                                                               33,00
+                        QUANTITE : -6
+                        PX UN.BRUT : +5,50000                BRUT : +33,00
+                        COMMISSION : +0,00                   CRED. IMPOT : +0,00
+   03/12/2026           AMORTISSEMENT PARTIEL                NL0013654783                PROSUS                                                                                                           3,08
+                        QUANTITE : -11
+                        PX UN.BRUT : +0,28000                BRUT : +3,08
+                        COMMISSION : +0,00                   CRED. IMPOT : +0,00

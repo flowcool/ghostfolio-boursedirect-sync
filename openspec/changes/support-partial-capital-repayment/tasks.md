@@ -1,0 +1,14 @@
+## 1. Confirm the Source
+
+- [x] 1.1 Read the original operation notice through the existing read-only source. Run `pdftotext -layout <private-original.pdf> -`. Confirm the label, ISIN, date, credit column, quantity, unit price, gross, commission, and printed tax fields. Keep only the anonymized parser fixture under `tests/fixtures/`. Retain the original in private storage.
+
+## 2. Import and Alert
+
+- [x] 2.1 Update `notices.py`, `models.py`, `sync.py`, and the Ghostfolio readback path for the confirmed payment. Check that the added comment works with the existing first-line identity. Add tests in `tests/test_notice_stops.py` for the real notice, invalid amounts, unsupported variants, repeat import, and a coupon with its identity from the prior connector. Run `python -m pytest tests/test_notice_stops.py -k capital_repayment -q`.
+- [x] 2.2 Use the existing action reporting in `app.py` and `action_notifications.py`. Test the threshold at EUR 10.00 and EUR 10.01, the redacted alert, and exit 0. Use derived data for the threshold boundaries. Run `python -m pytest tests/test_notice_stops.py -k capital_repayment -q`.
+- [x] 2.3 Verify that the existing cash-balance path adds the later credit once when the same notice is read twice. Run `python -m pytest tests/test_notice_stops.py -k capital_repayment -q`.
+
+## 3. Qualify the Candidate
+
+- [x] 3.1 Simulate with the native one-shot container and `--rm` in the empty and golden Ghostfolio labs. Use the retained PDFs. Confirm the existing BUY scenario and the Prosus dividend fields.
+- [x] 3.2 Run the same local candidate with `DRY_RUN=0` and `--rm` inside each reserved lab. In the golden lab, import the coupon with the prior connector on the same notice. Confirm the exact Prosus activity, one ordinary coupon, and zero new activities on repeat. Retain the proof for the immutable local image ID. Qualify the exact registry digest before an authorized release and Infra handoff.

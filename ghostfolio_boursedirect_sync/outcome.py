@@ -47,6 +47,7 @@ def failure_summary(codes: set[str]) -> str:
 
 # IBKR outcome.py:114,127,134; BD keeps its published failure classifications.
 ACTION_INSTRUCTIONS = {
+    "capital_repayment_review": "Verify the payment form against the Bourse Direct notice.",
     "cash_unavailable": "Check the account statements, their balance chain and the EUR account balance. "
                         "Inspect the stored balance before another live run after an unconfirmed update.",
     "coverage_gap": "Compare the missing notice rows with Ghostfolio. Use normal guarded import only after resolving the evidence.",

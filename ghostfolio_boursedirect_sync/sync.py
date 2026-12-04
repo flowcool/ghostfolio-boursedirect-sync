@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+from collections import Counter
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal, localcontext
@@ -10,7 +12,11 @@ from pathlib import Path
 
 import yaml
 
-from ghostfolio_boursedirect_sync.ghostfolio import activity_instant, parse_identity
+from ghostfolio_boursedirect_sync.ghostfolio import (
+    activity_instant,
+    identity_marker,
+    parse_identity,
+)
 from ghostfolio_boursedirect_sync.models import (
     Activity,
     ActivityIndex,
@@ -27,20 +33,33 @@ def canonical_decimal(value: Decimal) -> str:
 
 
 def trade_content(trade: Trade) -> str:
-    return json.dumps([trade.type, trade.date.isoformat(), trade.isin,
-                       *(canonical_decimal(v) for v in (trade.quantity, trade.unit_price, trade.fee)),
-                       "EUR"], separators=(",", ":"))
+    values = [trade.type, trade.date.isoformat(), trade.isin,
+              *(canonical_decimal(v) for v in (trade.quantity, trade.unit_price, trade.fee)), "EUR"]
+    if trade.operation_label:
+        values.append(trade.operation_label)
+    return json.dumps(values, separators=(",", ":"))
 
 
-def notice_namespace(notice: Notice) -> str:
+def notice_namespace(notice: Notice, *, include_repayments: bool = True) -> str:
     """BD adapter of source identity: rows, not regenerated PDF bytes.
 
     Legacy notice_identity uses normalized source fields (legacy-wip:4256).
     Sorting preserves duplicate multiplicity and removes page/row-order effects.
     """
-    basis = json.dumps([notice.account_ref, sorted(trade_content(trade) for trade in notice.trades)],
-                       separators=(",", ":"))
+    trades = (trade_content(trade) for trade in notice.trades if include_repayments or not trade.operation_label)
+    basis = json.dumps([notice.account_ref, sorted(trades)], separators=(",", ":"))
     return hashlib.sha256(basis.encode()).hexdigest()[:16]
+
+
+def ranked_trades(notice: Notice) -> Iterator[tuple[Trade, str, int]]:
+    namespace = notice_namespace(notice)
+    # Keep the identities of rows supported before the repayment was recognized.
+    ordinary_namespace = (notice_namespace(notice, include_repayments=False)
+                          if any(trade.operation_label for trade in notice.trades) else namespace)
+    ranks: Counter[Trade] = Counter()
+    for trade in notice.trades:
+        yield trade, namespace if trade.operation_label else ordinary_namespace, ranks[trade]
+        ranks[trade] += 1
 
 
 def load_mapping(path: str) -> dict[str, str]:
@@ -65,10 +84,13 @@ def activity(trade: Trade, mapping: dict[str, str], account_id: str, source_acco
         raise RuntimeError("unresolved_security")
     content = f"{trade_content(trade)}|{rank}"
     key = hashlib.sha256(content.encode()).hexdigest()[:16]
+    comment = f"BD#v3#{source_account}:{trade.type}:{namespace}.{key}"
+    if trade.operation_label:
+        comment += f"\n\n{trade.operation_label}"
     return Activity(
         account_id=account_id, symbol=symbol, date=f"{trade.date}T00:00:00+00:00",
         quantity=trade.quantity, unit_price=trade.unit_price, fee=trade.fee,
-        comment=f"BD#v3#{source_account}:{trade.type}:{namespace}.{key}",
+        comment=comment,
         isin=trade.isin, type=trade.type,
         brokerage=trade.brokerage, legacy=trade.legacy,
     )
@@ -306,22 +328,23 @@ def select_account_activities(
         if activity_instant(candidate.date) > instant:
             errors.append("future_activity")
             continue
-        previous = unique.get(candidate.comment)
+        marker = identity_marker(candidate.comment)
+        previous = unique.get(marker)
         if previous is not None:
             if previous == candidate:
                 duplicates += 1
             else:
-                conflicts.add(candidate.comment)
+                conflicts.add(marker)
                 errors.append("owned_activity_conflict")
             continue
-        occupied = existing.identities.get(candidate.comment, ())
+        occupied = existing.identities.get(marker, ())
         if occupied:
             if len(occupied) == 1 and _same_activity(candidate, occupied[0]):
                 duplicates += 1
             else:
                 errors.append("owned_activity_conflict")
             continue
-        unique[candidate.comment] = candidate
+        unique[marker] = candidate
     pending = [item for key, item in unique.items() if key not in conflicts]
     # One ledger scan per unique eligible source, including non-exact nearby rows.
     matches = [_manual_rows(candidate, existing, reserved_existing_ids or set()) for candidate in pending]

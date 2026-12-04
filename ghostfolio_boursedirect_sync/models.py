@@ -47,6 +47,7 @@ class Trade:
     brokerage: Decimal | None = None
     legacy: LegacyNoticeEvidence | None = field(default=None, compare=False, hash=False, repr=False)
     net_cash: Decimal | None = field(default=None, compare=False, hash=False, repr=False)
+    operation_label: Literal["AMORTISSEMENT PARTIEL"] | None = None
 
 
 @dataclass(frozen=True)

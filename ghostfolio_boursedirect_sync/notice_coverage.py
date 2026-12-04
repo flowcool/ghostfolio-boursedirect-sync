@@ -13,12 +13,12 @@ from zoneinfo import ZoneInfo
 from ghostfolio_boursedirect_sync import activity_reconciliation as rules
 from ghostfolio_boursedirect_sync import activity_review as review
 from ghostfolio_boursedirect_sync import sync
+from ghostfolio_boursedirect_sync.ghostfolio import identity_marker
 from ghostfolio_boursedirect_sync.models import (
     Activity,
     ActivityIndex,
     DocumentReference,
     Notice,
-    Trade,
 )
 
 log = logging.getLogger(__name__)
@@ -44,30 +44,27 @@ def report(matching: list[tuple[DocumentReference, Notice]], mapping: dict[str, 
                 incomplete = True
             log.info("Notice coverage: document=%s unsupported=%s isin=%s",
                      document, stop.code, stop.isin)
-        ranks: Counter[Trade] = Counter()
-        for trade in notice.trades:
-            rank = ranks[trade]
-            ranks[trade] += 1
+        for trade, namespace, rank in sync.ranked_trades(notice):
             if trade.isin not in mapping:
                 counts["unresolved association"] += 1
                 unverified.add(trade.isin)
                 log.warning("Notice coverage: document=%s date=%s type=%s isin=%s unresolved security",
                             document, trade.date, trade.type, trade.isin)
                 continue
-            event = sync.activity(trade, mapping, account, notice.account_ref,
-                                  sync.notice_namespace(notice), rank)
-            previous = unique.get(event.comment)
+            event = sync.activity(trade, mapping, account, notice.account_ref, namespace, rank)
+            marker = identity_marker(event.comment)
+            previous = unique.get(marker)
             if previous is not None and previous != event:
                 raise RuntimeError("owned_activity_conflict")
-            unique[event.comment] = event
-            documents.setdefault(event.comment, document)
+            unique[marker] = event
+            documents.setdefault(marker, document)
     events = review.source_events(list(unique.values()), "coverage", {})
     raw = list(existing.raw_rows)
     manual = review.manual_history_pairs(events, raw, timezone)
     for key, event in unique.items():
         exact = list(existing.identities.get(key, ()))
         legacy = [row for row in existing.rows if row.account_id == account
-                  and row.comment.split("\n", 1)[0] in events.get(key, {}).get("legacy", [])]
+                  and identity_marker(row.comment) in events.get(key, {}).get("legacy", [])]
         if review.instant(event.date) > datetime.now(UTC):
             codes.add("future_activity")
         nearby = [row for row in existing.rows if row.account_id == account and row.active
