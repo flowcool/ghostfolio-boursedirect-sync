@@ -4,7 +4,7 @@ iniconfig==2.3.1
 packaging==26.3
 pluggy==1.7.0
 pygments==2.21.0
-ruff==0.17.5
+ruff==0.17.6
 mypy==2.4.1
 types-requests==2.33.0.20261030
 types-PyYAML==6.0.12.20261113
