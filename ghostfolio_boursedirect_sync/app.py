@@ -127,13 +127,6 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
             if notice.account_ref != settings.bd_account_ref:
                 other_accounts += 1
                 continue
-            large_repayments = sum(trade.operation_label is not None and trade.unit_price > CAPITAL_REPAYMENT_ALERT
-                                   for trade in notice.trades)
-            if large_repayments:
-                reason = "capital_repayment_review"
-                errors.add(reason)
-                namespace = sync.notice_namespace(notice)
-                actions.setdefault(reason, set()).update(f"{namespace}.{index}" for index in range(large_repayments))
             cash_notices.append(notice)
             if cutoff:
                 excluded_rows += document.copies * sum(t.date < cutoff for t in notice.trades)
@@ -317,6 +310,11 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
             errors.add(code)
             log.error("%s", code)
         for activity in selected.activities:
+            if (activity.unit_price > CAPITAL_REPAYMENT_ALERT
+                    and activity.comment.partition("\n\n")[2] == notices.CAPITAL_REPAYMENT_LABEL):
+                reason = "capital_repayment_review"
+                errors.add(reason)
+                actions.setdefault(reason, set()).add(ghostfolio.identity_marker(activity.comment))
             log.info(
                     "%s document=%s date=%s type=%s symbol=%s quantity=%s "
                     "unitPrice=%s fee=%s currency=%s accountId=%s dataSource=%s comment=%s",

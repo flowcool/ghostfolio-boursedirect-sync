@@ -120,7 +120,8 @@ def test_capital_repayment_threshold_is_nonblocking_and_redacted(credit, expecte
     derived = (row.replace(" 3,08\n", credit + "\n", 1).replace("QUANTITE : -11", "QUANTITE : -1")
                .replace("+0,28000", f"+{credit}000").replace("BRUT : +3,08", f"BRUT : +{credit}"))
     text = head + "AMORTISSEMENT PARTIEL" + derived
-    code, _, written = run_notices(monkeypatch, {1: text, 2: text}, dry_run=False)
+    ledger = []
+    code, _, written = run_notices(monkeypatch, {1: text, 2: text}, dry_run=False, ledger=ledger)
     assert code == 0 and len(written) == 2
     assert bool(sent) is expected
     if expected:
@@ -129,6 +130,12 @@ def test_capital_repayment_threshold_is_nonblocking_and_redacted(credit, expecte
         assert body == ("Action required: capital_repayment_review count=1. "
                         "Verify the payment form against the Bourse Direct notice.")
         assert "Cycle result: success with user action required" in caplog.text
+
+    sent.clear()
+    caplog.clear()
+    code, _, written = run_notices(monkeypatch, {1: text, 2: text}, dry_run=False, ledger=ledger)
+    assert code == 0 and written == [] and sent == []
+    assert "Cycle result: success with user action required" not in caplog.text
 
 
 def test_capital_repayment_cash_counts_the_credit_once():
