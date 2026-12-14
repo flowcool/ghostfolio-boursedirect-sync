@@ -48,8 +48,8 @@ gh workflow run prepare-release-assets.yml --ref main \
 ```
 
 Require that run to succeed before publication. It checks the qualification,
-source and draft identity. It uses the same Ubuntu 24.04 runner, Python 3.15.2
-and package script as publication. It reads the notes from the draft API,
+source and draft identity. Preparation and publication use the same runner,
+Python version and package script. Preparation reads the notes from the draft API,
 generates the three operator assets, attaches them once, downloads all four
 assets, compares every byte and verifies `SHA256SUMS`. It rechecks the draft
 identity and notes. It makes no registry write and builds no image.
