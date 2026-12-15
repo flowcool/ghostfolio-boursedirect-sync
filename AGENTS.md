@@ -81,8 +81,9 @@ your own project. This project: `ghostfolio-boursedirect-sync`.
 ## Method (same as ibkr)
 
 - **Spec first.** No code without an OpenSpec change that Florent approved. A
-  delta spec has 1 800 words or fewer. The consolidated main spec may have up to
-  6 000 words (Florent, 2026-11-16). It describes visible behavior and error codes,
+  delta spec has 1 800 words or fewer. The consolidated main spec has no word
+  cap; keep it plain and direct, without padding (Florent, 2026-12-15). It
+  describes visible behavior and error codes,
   never internal mechanisms. Do not specify recovery tools, lab tools, release
   process or docs layout. When reality is different from the spec, stop and
   report. Do not change the spec silently.
