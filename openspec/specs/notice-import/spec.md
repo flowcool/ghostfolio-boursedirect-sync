@@ -175,27 +175,15 @@ Resolve ISIN through `MAPPING_FILE.symbol_mapping`, then unique EUR lookup. Othe
 
 ### Requirement: No duplicate activity
 
-Duplicate: identical account/identity/date/type/security/currency/quantity/price/fee. Compare identity first lines; preserve notes. Moved/conflicting identities SHALL give `owned_activity_conflict`, except eligible corrections. Both modes match unchanged legacy/unowned trades by side/security(or ISIN)/quantity/price within two days: maximize one-to-one matches, minimize distance. Dividends match security/net within three days. Other nearby values give `possible_duplicate`. Never import review-held events. Malformed/unsupported reserved identities: `invalid_identity`, stop writes; read valid v1/v2 without migration ownership. Unproved optional migrations never make unchanged duplicates required actions.
+Duplicate: identical account/identity/date/type/security/currency/quantity/price/fee. Compare identity first lines; preserve notes. Moved/conflicting identities SHALL give `owned_activity_conflict`, except eligible corrections. Both modes match unchanged legacy/unowned trades by side/security(or ISIN)/quantity/price within two days: maximize one-to-one matches, minimize distance. Dividends match security/net within three days. Other nearby values give `possible_duplicate`. Never import review-held events. Malformed/unsupported reserved identities: `invalid_identity`, stop writes; read valid v1/v2 without migration ownership. Unproved optional migrations never make unchanged duplicates required actions. A newly recognized operation row SHALL NOT change identities of rows already created from that notice. Stale identity guard: a new candidate exactly equal (account/type/security/date/quantity/price/fee) to an active `BD#v3#` activity whose identity no current row produces SHALL give `possible_duplicate`, no write for it, exit 1, both modes; never edit or delete. Same execution: operator adds nothing until a release keeps its identity. Proved second execution: record it manually; manual matching consumes it.
 
-#### Scenario: Regeneration
-- **WHEN** copies regenerated
-- **THEN** same identities, no duplicates.
+#### Scenario: Re-identified row
+- **WHEN** an imported notice gains a row and its rows get new identities
+- **THEN** matching rows give `possible_duplicate`, the new row imports, exit 1
 
-#### Scenario: Movement
-- **WHEN** identity moved
-- **THEN** `owned_activity_conflict`, no recreation.
-
-#### Scenario: Invalidity
-- **WHEN** identity malformed
-- **THEN** `invalid_identity`, no writes.
-
-#### Scenario: Repeat
-- **WHEN** inputs repeated
-- **THEN** only duplicates, zero creations.
-
-#### Scenario: Duplicate coupon
-- **WHEN** legacy coupon matches
-- **THEN** duplicate, no DIVIDEND creation.
+#### Scenario: Earlier rows kept
+- **WHEN** a notice gains a newly supported operation
+- **THEN** earlier rows stay duplicates; only the new activity is created
 
 ### Requirement: Sell guard
 
@@ -743,3 +731,15 @@ For each payment above EUR 10.00 selected for creation, the connector SHALL repo
 #### Scenario: Cash balance includes the payment
 - **WHEN** cash balance uses a statement that ends before the payment date and reads the same payment twice
 - **THEN** the calculation adds the confirmed credit once
+
+### Requirement: Optional dividend reinvestment
+
+One `DIVIDENDE OPTIONNEL` row (positive QUANTITE, COURS, zero debit), one `ESPECES SUR OST`/`REINVESTISSEMENT` debit and exactly one `COUPONS` row, same ISIN and notice, SHALL give one BUY: quantity, COURS, fee 0, EUR, dated at that coupon, comment note `DIVIDENDE OPTIONNEL`; debit SHALL equal quantity×price exactly. The coupon stays a DIVIDEND; infer no dividend from the debit. Missing field: `notice_unreadable`. Missing leg, missing/repeated coupon or second pair: `unknown_operation`, hold the security. Debit mismatch: `amount_check_failed`, no activity for that security from that notice; not waivable. Independent securities continue. Cash counts the BUY and coupon once at their dates.
+
+#### Scenario: Valid reinvestment
+- **WHEN** 12 shares at EUR 4.54, EUR 54.48 debit, EUR 50.00 coupon
+- **THEN** BUY 12 × 4.54 fee 0 on the coupon date plus the coupon; repeat creates nothing
+
+#### Scenario: Invalid reinvestment
+- **WHEN** the debit differs, or a leg or the coupon is missing
+- **THEN** `amount_check_failed` or `unknown_operation` for that security only

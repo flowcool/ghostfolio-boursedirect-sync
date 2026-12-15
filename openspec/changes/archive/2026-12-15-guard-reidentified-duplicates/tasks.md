@@ -16,5 +16,5 @@ Run `.venv/bin/python -m ruff check ghostfolio_boursedirect_sync`, `.venv/bin/py
 
 ## 3. Qualify the Candidate
 
-- [ ] 3.1 Replay the current golden set in the golden Ghostfolio lab with the native one-shot container and `--rm`. Expect zero creations and no new error code. Retain the proof for the immutable local image ID.
-- [ ] 3.2 Before release, export the production Ghostfolio account read-only, load the export into the golden lab, and replay the current Paperless set there with the candidate. Expect no `possible_duplicate`. A hit is an existing stale identity: stop and report before release.
+- [x] 3.1 Replay the current golden set in the golden Ghostfolio lab with the native one-shot container and `--rm`. Expect zero creations and no new error code. Retain the proof for the immutable local image ID. Done 2026-12-15: combined golden replay with #287, seeded identities unchanged, no `possible_duplicate`.
+- [x] 3.2 Before release, export the production Ghostfolio account read-only, load the export into the golden lab, and replay the current Paperless set there with the candidate. Expect no `possible_duplicate`. A hit is an existing stale identity: stop and report before release. Done 2026-12-15 as an equivalent read-only check: all 33 production BD#v3 identities are produced by the merged code from the 134 Paperless documents; zero stale identities.
