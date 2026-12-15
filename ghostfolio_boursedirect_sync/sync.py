@@ -3,7 +3,7 @@
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Set
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal, localcontext
@@ -315,6 +315,7 @@ def _assign_manual_component(
 def select_account_activities(
     candidates: list[Activity], existing: ActivityIndex, *, now: datetime | None = None,
     reserved_existing_ids: set[str] | None = None,
+    current_markers: Set[str] | None = None,
 ) -> Selection:
     """IBKR app.py:234: isolated selection with BD exact manual assignment."""
     instant = now or datetime.now(UTC)
@@ -350,12 +351,24 @@ def select_account_activities(
     matches = [_manual_rows(candidate, existing, reserved_existing_ids or set()) for candidate in pending]
     assigned = _manual_assignment(matches, pending)
     duplicates += len(assigned)
+    if current_markers is None:
+        current_markers = {identity_marker(candidate.comment) for candidate in candidates}
+    # The identity index contains only connector-owned v3 rows.
+    stale_rows = [row for marker, rows in existing.identities.items() if marker not in current_markers
+                  for row in rows if row.active]
     selected = []
     consumed = set(assigned.values())
     for i, candidate in enumerate(pending):
         if i in assigned:
             continue
-        if any(row.id not in consumed for _, row in matches[i]):
+        candidate_date = activity_instant(candidate.date)
+        if any(row.id not in consumed for _, row in matches[i]) or any(
+            row.account_id == candidate.account_id and row.type == candidate.type
+            and _same_security(candidate, row) and row.date == candidate_date
+            and row.quantity == candidate.quantity and row.unit_price == candidate.unit_price
+            and row.fee == candidate.fee
+            for row in stale_rows
+        ):
             errors.append("possible_duplicate")
         else:
             selected.append(candidate)
