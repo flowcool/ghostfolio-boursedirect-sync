@@ -303,7 +303,7 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
                 log.warning("review_evidence scope=%s; unverified symbol association; inspect mapping; no write", marker)
         eligible = [candidate for marker, candidate in unique.items() if marker not in held
                     and (not cutoff or activity_review.instant(candidate.date).date() >= cutoff)]
-        selected = sync.select_account_activities(eligible, existing)
+        selected = sync.select_account_activities(eligible, existing, current_markers=unique.keys())
         proposals = len(selected.activities)
         duplicates = selected.duplicates + source_duplicates
         # Pinned IBKR ibkr.py:127 and ghostfolio.py:459 expose native DEBUG evidence.
