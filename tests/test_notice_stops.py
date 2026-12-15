@@ -204,6 +204,90 @@ def run_notices(monkeypatch, texts, done=(), *, dry_run=True, ledger=None, drop_
     return app.main(), resolved, written
 
 
+def reidentified_notice_texts():
+    # Treat both rows as ordinary coupons so the extra row changes the namespace.
+    payment_label = "AMORTISSEMENT PARTIEL"
+    expanded = capital_repayment_text()
+    original, _ = expanded.split(f"   03/12/2026           {payment_label}", 1)
+    return original, expanded.replace(payment_label, "COUPONS".ljust(len(payment_label)), 1)
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["import", "simulation"])
+def test_reidentified_coupon_is_withheld_while_the_extra_row_is_selected(dry_run, monkeypatch, caplog):
+    original, expanded = reidentified_notice_texts()
+    ledger = []
+    code, _, written = run_notices(monkeypatch, {1: original}, dry_run=False, ledger=ledger)
+    assert code == 0 and [row["symbol"] for row in written] == ["EXAMPLE.PA"]
+    old_comment = written[0]["comment"]
+
+    caplog.clear()
+    caplog.set_level("INFO")
+    code, _, written = run_notices(monkeypatch, {1: expanded}, dry_run=dry_run, ledger=ledger)
+
+    assert code == 1 and "possible_duplicate" in caplog.text
+    assert "symbol=PRX.AS" in caplog.text and "symbol=EXAMPLE.PA" not in caplog.text
+    assert [row["symbol"] for row in written] == ([] if dry_run else ["PRX.AS"])
+    assert len(ledger) == (1 if dry_run else 2) and ledger[0]["comment"] == old_comment
+    if dry_run:
+        assert "Summary: simulated=1 duplicates=0" in caplog.text
+
+
+def test_reidentified_guard_preserves_unchanged_notice_duplicate(monkeypatch, caplog):
+    original, _ = reidentified_notice_texts()
+    ledger = []
+    code, _, written = run_notices(monkeypatch, {1: original}, dry_run=False, ledger=ledger)
+    assert code == 0 and len(written) == 1
+
+    caplog.clear()
+    caplog.set_level("INFO")
+    code, _, written = run_notices(monkeypatch, {1: original}, dry_run=False, ledger=ledger)
+
+    assert code == 0 and written == []
+    assert "Summary: simulated=0 duplicates=1" in caplog.text
+    assert "possible_duplicate" not in caplog.text
+
+
+def test_reidentified_guard_preserves_identical_row_ranks(monkeypatch, caplog):
+    original, _ = reidentified_notice_texts()
+    repeated = original + original[original.index("   03/12/2026"):]
+    ledger = []
+    code, _, written = run_notices(monkeypatch, {1: repeated}, dry_run=False, ledger=ledger)
+    assert code == 0 and len({row["comment"] for row in written}) == 2
+
+    # Keep one occurrence to check that its current marker cannot block the other.
+    missing = ledger.pop()
+    code, _, written = run_notices(monkeypatch, {1: repeated}, dry_run=False, ledger=ledger)
+    assert code == 0 and [row["comment"] for row in written] == [missing["comment"]]
+
+    caplog.clear()
+    caplog.set_level("INFO")
+    code, _, written = run_notices(monkeypatch, {1: repeated}, dry_run=False, ledger=ledger)
+
+    assert code == 0 and written == []
+    assert "Summary: simulated=0 duplicates=2" in caplog.text
+    assert "possible_duplicate" not in caplog.text
+
+
+def test_reidentified_guard_leaves_a_manual_match_as_a_duplicate(monkeypatch, caplog):
+    original, expanded = reidentified_notice_texts()
+    ledger = []
+    code, _, written = run_notices(monkeypatch, {1: original}, dry_run=False, ledger=ledger)
+    assert code == 0 and len(written) == 1
+    imported, = ledger
+    code, _, written = run_notices(monkeypatch, {1: expanded}, dry_run=False, ledger=ledger)
+    assert code == 1 and [row["symbol"] for row in written] == ["PRX.AS"]
+    ledger.append({**imported, "id": "manual-coupon", "comment": "manual coupon",
+                   "assetProfile": {"symbol": "EXAMPLE.PA", "dataSource": "YAHOO", "isin": "FR0000000001"}})
+
+    caplog.clear()
+    caplog.set_level("INFO")
+    code, _, written = run_notices(monkeypatch, {1: expanded}, dry_run=False, ledger=ledger)
+
+    assert code == 0 and written == []
+    assert "Summary: simulated=0 duplicates=2" in caplog.text
+    assert "possible_duplicate" not in caplog.text
+
+
 def test_same_isin_division_blocks_coupon_even_when_its_document_is_read_last(monkeypatch, caplog):
     import logging
 
