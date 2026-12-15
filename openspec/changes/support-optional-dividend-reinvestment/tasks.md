@@ -1,14 +1,14 @@
 ## 1. Confirm the Source
 
-- [ ] 1.1 Read the original notice through the existing read-only source. Run `pdftotext -layout <private-original.pdf> -`. Confirm the labels, ISIN, dates, quantity, unit price, debit and coupon credit. Keep only the anonymized parser fixture under `tests/fixtures/`. Retain the original in private storage.
+- [x] 1.1 Read the original notice through the existing read-only source. Run `pdftotext -layout <private-original.pdf> -`. Confirm the labels, ISIN, dates, quantity, unit price, debit and coupon credit. Keep only the anonymized parser fixture under `tests/fixtures/`. Retain the original in private storage.
 - [ ] 1.2 Pre-production gate. Confirm the posting date of the debit and of the shares from the broker cash journal or the next monthly statement. If the date is not the coupon date, stop and correct the dating rule in the spec. Do not write in production before this proof.
 
 ## 2. Import
 
-- [ ] 2.1 Update `notices.py`, `models.py` and `sync.py` for the pair. Add tests in `tests/test_notice_stops.py` for: the real anonymized notice (one BUY at the coupon date, one coupon); a debit that differs from quantity times price (`amount_check_failed`); a missing coupon, a missing leg and a second pair (`unknown_operation`); a repeat run with zero creations. Run `python -m pytest tests/test_notice_stops.py -k optional_dividend -q`.
-- [ ] 2.2 Test the identity of the ETF purchase and of the ordinary coupon. The identities with and without the new rows must be equal. Run `python -m pytest tests/test_notice_stops.py -k optional_dividend -q`.
-- [ ] 2.3 Verify that the cash balance counts the BUY net cash and the coupon once, with their dates, when the same notice is read twice. Run `python -m pytest tests/test_notice_stops.py -k optional_dividend -q`.
-- [ ] 2.4 Run `.venv/bin/python -m ruff check ghostfolio_boursedirect_sync` and `.venv/bin/python -m mypy --strict ghostfolio_boursedirect_sync`.
+- [x] 2.1 Update `notices.py`, `models.py` and `sync.py` for the pair. Add tests in `tests/test_notice_stops.py` for: the real anonymized notice (one BUY at the coupon date, one coupon); a debit that differs from quantity times price (`amount_check_failed`); a missing coupon, a missing leg and a second pair (`unknown_operation`); a repeat run with zero creations. Run `python -m pytest tests/test_notice_stops.py -k optional_dividend -q`.
+- [x] 2.2 Test the identity of the ETF purchase and of the ordinary coupon. The identities with and without the new rows must be equal. Run `python -m pytest tests/test_notice_stops.py -k optional_dividend -q`.
+- [x] 2.3 Verify that the cash balance counts the BUY net cash and the coupon once, with their dates, when the same notice is read twice. Run `python -m pytest tests/test_notice_stops.py -k optional_dividend -q`.
+- [x] 2.4 Run `.venv/bin/python -m ruff check ghostfolio_boursedirect_sync` and `.venv/bin/python -m mypy --strict ghostfolio_boursedirect_sync`.
 
 ## 3. Qualify the Candidate
 

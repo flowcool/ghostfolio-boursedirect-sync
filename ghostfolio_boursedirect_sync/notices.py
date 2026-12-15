@@ -6,8 +6,8 @@ No holder data or raw text crosses the logging boundary.
 
 import re
 import subprocess
-from collections import Counter
-from datetime import datetime
+from collections import Counter, defaultdict
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, DecimalException, localcontext
 from typing import Final, Literal
 
@@ -21,6 +21,7 @@ from ghostfolio_boursedirect_sync.models import (
 from ghostfolio_boursedirect_sync.sync import canonical_decimal
 
 NUMBER = r"[+-]?(?:[1-9][0-9]{0,2}(?: [0-9]{3})+|[0-9]+)(?:[,.][0-9]+)?"
+ISIN = r"[A-Z]{2}[A-Z0-9]{9}[0-9]"
 CAPITAL_REPAYMENT_LABEL: Final = "AMORTISSEMENT PARTIEL"
 CAPITAL_REPAYMENT_ISIN = "NL0013654783"
 CAPITAL_REPAYMENT_ROW = re.compile(
@@ -29,10 +30,15 @@ CAPITAL_REPAYMENT_ROW = re.compile(
 CAPITAL_REPAYMENT_HEADER = re.compile(
     rf"{CAPITAL_REPAYMENT_ROW.pattern}\s+.+?\s{{2,}}({NUMBER})\s*$"
 )
+OPTIONAL_DIVIDEND_LABEL: Final = "DIVIDENDE OPTIONNEL"
+REINVESTMENT_ROW = re.compile(
+    rf"^\s*\d{{2}}/\d{{2}}/\d{{4}}\s+(?:{OPTIONAL_DIVIDEND_LABEL}\b|"
+    r"ESPECES SUR OST(?=\s+(?:\S+\s+)?REINVESTISSEMENT(?:\s{2,}|\s*$)))"
+)
 CASH_COLUMN_HEADERS = re.compile(r"(Débit \(€\))[ \t]+(Crédit \(€\))")
 HEADER = re.compile(
     rf"^\s*(\d{{2}}/\d{{2}}/\d{{4}})\s+(ACHAT (?:ETRANGER|COMPTANT)|VENTE (?:ETRANGER|COMPTANT)|COUPONS)\s+"
-    rf"([A-Z]{{2}}[A-Z0-9]{{9}}[0-9])\s+.+?\s{{2,}}({NUMBER})\s*$"
+    rf"({ISIN})\s+.+?\s{{2,}}({NUMBER})\s*$"
 )
 CUSTODY_HEADER = re.compile(
     rf"^\s*(\d{{2}}/\d{{2}}/\d{{4}})\s+DROITS DE GARDE\s+.+?\s{{2,}}({NUMBER})\s*$"
@@ -162,6 +168,31 @@ def capital_repayment_amount(line: str, block: str, columns: tuple[int, int] | N
     return credit
 
 
+def append_optional_dividend_trades(
+    rows_by_isin: dict[str, list[tuple[date, Decimal, dict[str, Decimal]]]],
+    trades: list[Trade], stops: list[NoticeStop],
+) -> None:
+    for isin, rows in rows_by_isin.items():
+        deliveries = [(debit, fields) for _, debit, fields in rows if fields]
+        debits = [debit for _, debit, fields in rows if not fields]
+        coupons = [trade for trade in trades
+                   if trade.isin == isin and trade.type == "DIVIDEND" and trade.operation_label is None]
+        if len(deliveries) != 1 or len(debits) != 1 or len(coupons) != 1:
+            day = max([day for day, _, _ in rows] + [coupon.date for coupon in coupons])
+            stops.append(NoticeStop("unknown_operation", isin, day))
+            continue
+        zero_debit, fields = deliveries[0]
+        quantity, price, debit = fields["QUANTITE"], fields["COURS"], debits[0]
+        day = coupons[0].date
+        with localcontext() as context:
+            context.prec = max(28, sum(len(format(value, "f")) for value in (quantity, price, debit)) + 8)
+            if zero_debit != 0 or min(quantity, price, debit) <= 0 or quantity * price != debit:
+                stops.append(NoticeStop("amount_check_failed", isin, day))
+                continue
+        trades.append(Trade(day, isin, quantity, price, Decimal(0), "BUY",
+                            net_cash=debit.copy_negate(), operation_label=OPTIONAL_DIVIDEND_LABEL))
+
+
 def legacy_evidence(account: str, kind: str, day: str, isin: str, block: str,
                     fields: dict[str, Decimal], net: Decimal,
                     occurrences: Counter[tuple[tuple[str, str], ...]]) -> LegacyNoticeEvidence | None:
@@ -221,22 +252,24 @@ def parse_text(text: str) -> Notice:
     # An undated operation must not disappear in first-page furniture, regardless
     # of source. Paperless metadata exemptions apply only after parsing fails.
     for line in lines:
-        if ((re.search(r"\b[A-Z]{2}[A-Z0-9]{9}[0-9]\b", line)
+        if ((re.search(rf"\b{ISIN}\b", line)
                 or re.search(r"\b(?:ACHAT (?:COMPTANT|ETRANGER)|VENTE (?:COMPTANT|ETRANGER)|COUPONS|"
-                             r"TAXE TRANSACT FINANCIERES|DROITS DE GARDE|DIVISION|AMORTISSEMENT PARTIEL)\b", line))
+                             r"TAXE TRANSACT FINANCIERES|DROITS DE GARDE|DIVISION|AMORTISSEMENT PARTIEL|"
+                             r"DIVIDENDE OPTIONNEL|ESPECES SUR OST\s+(?:\S+\s+)?REINVESTISSEMENT)\b", line))
                 and re.match(r"\s*\d{2}/\d{2}/\d{4}\s+", line) is None):
             raise RuntimeError("notice_unreadable")
     starts = [index for index, line in enumerate(lines)
               if re.match(r"\s*\d{2}/\d{2}/\d{4}\s+", line)]
     if not starts:
         raise RuntimeError("notice_unreadable")
-    trades = []
-    stops = []
+    trades: list[Trade] = []
+    stops: list[NoticeStop] = []
     custody_fees = 0
     inferred_brokerages = 0
     ttf_rows: list[TTF] = []
+    reinvestments: dict[str, list[tuple[date, Decimal, dict[str, Decimal]]]] = defaultdict(list)
     columns = None
-    if any(CAPITAL_REPAYMENT_ROW.match(lines[index]) for index in starts):
+    if any(CAPITAL_REPAYMENT_ROW.match(lines[index]) or REINVESTMENT_ROW.match(lines[index]) for index in starts):
         column_headers = [match for line in lines[:starts[0]]
                           if (match := CASH_COLUMN_HEADERS.search(line)) is not None]
         if len(column_headers) == 1:
@@ -255,6 +288,19 @@ def parse_text(text: str) -> Notice:
             credit = capital_repayment_amount(lines[index], block, columns)
             trades.append(Trade(day, CAPITAL_REPAYMENT_ISIN, Decimal(1), credit, Decimal(0),
                                 "DIVIDEND", net_cash=credit, operation_label=CAPITAL_REPAYMENT_LABEL))
+            continue
+        if (reinvestment := REINVESTMENT_ROW.match(lines[index])) is not None:
+            if columns is None:
+                raise RuntimeError("notice_unreadable")
+            debit_column, credit_column = columns
+            line = lines[index]
+            security = re.fullmatch(rf"\s+({ISIN})\s+\S.*", line[reinvestment.end():debit_column])
+            debit = line[debit_column:credit_column].strip()
+            if security is None or re.fullmatch(NUMBER, debit) is None or line[credit_column:].strip():
+                raise RuntimeError("notice_unreadable")
+            delivery = reinvestment[0].endswith(OPTIONAL_DIVIDEND_LABEL)
+            fields = checked_fields(block, {"QUANTITE", "COURS"} if delivery else set())
+            reinvestments[security[1]].append((day, decimal(debit), fields))
             continue
         if custody is not None:
             if any(line.strip() and not FOOTER.fullmatch(line) for line in block.splitlines()):
@@ -275,7 +321,7 @@ def parse_text(text: str) -> Notice:
             row = lines[index].strip()[10:].strip()
             if re.match(r"TAXE TRANSACT FINANCIERES\b", row, re.I):
                 raise RuntimeError("notice_unreadable")
-            isin = re.search(r"\b[A-Z]{2}[A-Z0-9]{9}[0-9]\b", row)
+            isin = re.search(rf"\b{ISIN}\b", row)
             operation = row[:isin.start()].strip() if isin else re.split(r"\s{2,}", row)[0]
             if (operation == "COUPONS" and isin is None
                     and re.match(r"COUPONS\s+[A-Z]{2}[0-9]", row) is None):
@@ -305,4 +351,5 @@ def parse_text(text: str) -> Notice:
                             legacy_evidence(legacy_account, kind, day.isoformat(), header[3], block,
                                             fields, decimal(header[4]), legacy_occurrences),
                             decimal(header[4]).copy_negate() if kind == "BUY" else decimal(header[4])))
+    append_optional_dividend_trades(reinvestments, trades, stops)
     return Notice(account_ref, tuple(trades), custody_fees, inferred_brokerages, tuple(ttf_rows), tuple(stops))

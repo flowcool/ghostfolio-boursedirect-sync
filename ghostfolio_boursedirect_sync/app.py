@@ -53,7 +53,7 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
     other_statements = 0
     cash_result = "not managed"
     cash_incomplete = False
-    unreadable_dates: list[date | None] = []
+    unverified_cash_dates: list[date | None] = []
     cash_statements: list[Statement] = []
     cash_notices: list[Notice] = []
     review_state: activity_review.ReviewState | None = None
@@ -106,12 +106,12 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
                 notice = notices.parse_text(text)
             except RuntimeError as exc:
                 unreadable += 1
-                unreadable_dates.append(None)
+                unverified_cash_dates.append(None)
                 reason = (" reason=missing_isin" if isinstance(exc, notices.NoticeUnreadable)
                           and exc.notice_reason == "missing_isin" else "")
                 if cutoff and isinstance(document_id, int) and str(exc) == "notice_unreadable":
                     day = paperless.document_date(settings, document_id)
-                    unreadable_dates[-1] = day
+                    unverified_cash_dates[-1] = day
                     if day is not None and day < cutoff:
                         excluded_documents += 1
                         if settings.notice_coverage:
@@ -153,7 +153,8 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
             log.info("Account statements: other_account_statements=%s", other_statements)
         # IBKR app.py:203-208 filters rejected securities before dispatch.
         # BD stops span all selected notices, regardless of their read order.
-        done = paperless.done_document_ids(settings) if not settings.notice_dir and any(n.stops for _, n in matching) else set()
+        waivable_stops = any(s.code != "amount_check_failed" for _, n in matching for s in n.stops)
+        done = paperless.done_document_ids(settings) if not settings.notice_dir and waivable_stops else set()
         waivers = set(settings.notice_waivers)
         if settings.notice_dir:
             known = {d.reference for d in acquired.documents}
@@ -161,14 +162,16 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
                      len({digest for digest, _ in waivers} - known))
         blocked: set[str] = set()
         historical_blocked: set[str] = set()
+        invalid_amounts: set[tuple[DocumentReference, str | None]] = set()
         has_stops = False
         for document_id, notice in matching:
-            if document_id in done:
-                continue
             for stop in notice.stops:
-                if (str(document_id), stop.code) in waivers:
+                if stop.code == "amount_check_failed":
+                    invalid_amounts.add((document_id, stop.isin))
+                    unverified_cash_dates.append(stop.date)
+                elif document_id in done or (str(document_id), stop.code) in waivers:
                     continue
-                if cutoff and stop.date is not None and stop.date < cutoff and not settings.notice_coverage:
+                elif cutoff and stop.date is not None and stop.date < cutoff and not settings.notice_coverage:
                     log.warning("Historical unsupported row: code=%s document=%s date=%s", stop.code, document_id, stop.date)
                     if stop.isin is not None:
                         historical_blocked.add(stop.isin)
@@ -176,9 +179,12 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
                 log.error("%s document=%s", stop.code, document_id)
                 errors.add(stop.code)
                 has_stops = True
-                if stop.isin is not None:
+                if stop.isin is not None and stop.code != "amount_check_failed":
                     blocked.add(stop.isin)
-        if (not any(t.isin not in blocked for _, n in matching for t in n.trades)
+        ranked = [(document_id, trade, namespace, rank) for document_id, notice in matching
+                  for trade, namespace, rank in sync.ranked_trades(notice)
+                  if (document_id, trade.isin) not in invalid_amounts]
+        if (not any(t.isin not in blocked for _, t, _, _ in ranked)
                 and not settings.activity_review_file and not settings.notice_coverage and not settings.cash_balance):
             log.info("Summary: simulated=0 duplicates=0 other_account_notices=%s "
                      "unreadable_notices=%s created=0", other_accounts, unreadable)
@@ -192,8 +198,10 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
         unresolved: set[str] = set()
         blocking_unresolved: set[str] = set()
         current_isins = {t.isin for _, n in matching for t in n.trades if not cutoff or t.date >= cutoff}
-        needed_isins = {trade.isin for _, notice in matching for trade in notice.trades
-                        if not cutoff or trade.date >= cutoff or settings.activity_review_file or settings.notice_coverage}
+        needed_isins = {t.isin for _, t, _, _ in ranked
+                        if not cutoff or t.date >= cutoff or settings.activity_review_file or settings.notice_coverage}
+        if settings.notice_coverage:
+            needed_isins.update(t.isin for _, n in matching for t in n.trades)
         for isin in sorted(needed_isins):
             if isin in mapping or (isin in blocked and not settings.notice_coverage):
                 continue
@@ -212,17 +220,16 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
         candidates: list[Activity] = []
         documents: dict[str, DocumentReference] = {}
         source_documents: dict[str, set[DocumentReference]] = {}
-        for document_id, notice in matching:
-            for trade, namespace, rank in sync.ranked_trades(notice):
-                if (trade.isin not in mapping or trade.isin in unresolved or trade.isin in blocked
-                        or (cutoff and trade.date < cutoff and trade.isin in historical_blocked)
-                        or (cutoff and trade.date < cutoff and not settings.activity_review_file)):
-                    continue
-                activity = sync.activity(trade, mapping, account_id, settings.bd_account_ref, namespace, rank)
-                marker = ghostfolio.identity_marker(activity.comment)
-                candidates.append(activity)
-                documents.setdefault(marker, document_id)
-                source_documents.setdefault(marker, set()).add(document_id)
+        for document_id, trade, namespace, rank in ranked:
+            if (trade.isin not in mapping or trade.isin in unresolved or trade.isin in blocked
+                    or (cutoff and trade.date < cutoff and trade.isin in historical_blocked)
+                    or (cutoff and trade.date < cutoff and not settings.activity_review_file)):
+                continue
+            activity = sync.activity(trade, mapping, account_id, settings.bd_account_ref, namespace, rank)
+            marker = ghostfolio.identity_marker(activity.comment)
+            candidates.append(activity)
+            documents.setdefault(marker, document_id)
+            source_documents.setdefault(marker, set()).add(document_id)
         # Resolve source copies before review. Conflicting identical identities fail closed.
         unique: dict[str, Activity] = {}
         for candidate in candidates:
@@ -344,7 +351,7 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
             try:
                 latest_closing = max((s.closing_date for s in cash_statements), default=None)
                 if cash_incomplete or any(day is None or latest_closing is None or day >= latest_closing
-                                          for day in unreadable_dates):
+                                          for day in unverified_cash_dates):
                     raise RuntimeError("cash_unavailable")
                 cash_stage = "statement and notice calculation"
                 balance = cash.calculate(cash_statements, cash_notices, settings.bd_account_ref)
