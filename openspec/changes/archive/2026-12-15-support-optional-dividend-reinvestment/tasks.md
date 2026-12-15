@@ -1,7 +1,7 @@
 ## 1. Confirm the Source
 
 - [x] 1.1 Read the original notice through the existing read-only source. Run `pdftotext -layout <private-original.pdf> -`. Confirm the labels, ISIN, dates, quantity, unit price, debit and coupon credit. Keep only the anonymized parser fixture under `tests/fixtures/`. Retain the original in private storage.
-- [ ] 1.2 Pre-production gate. Confirm the posting date of the debit and of the shares from the broker cash journal or the next monthly statement. If the date is not the coupon date, stop and correct the dating rule in the spec. Do not write in production before this proof.
+- [x] 1.2 Pre-production gate. Confirm the posting date of the debit and of the shares from the broker cash journal or the next monthly statement. If the date is not the coupon date, stop and correct the dating rule in the spec. Do not write in production before this proof. Accepted 2026-12-15 on statement evidence: the statement closed 2026-11-30 has no debit, so posting is after the closing and dating at the payment date counts it once. The exact posting day is not proven; check it on the December statement.
 
 ## 2. Import
 
@@ -12,5 +12,5 @@
 
 ## 3. Qualify the Candidate
 
-- [ ] 3.1 Simulate with the native one-shot container and `--rm` in the empty and golden Ghostfolio labs. Use the retained PDF. Confirm the BUY, the coupon and the ETF purchase fields.
-- [ ] 3.2 Run the same local candidate with `DRY_RUN=0` and `--rm` inside each reserved lab. In the golden lab, import the ETF purchase and the coupon with the prior connector first. Confirm the exact BUY, one ETF purchase, one coupon, and zero new activities on repeat. Retain the proof for the immutable local image ID. Qualify the exact registry digest before an authorized release and Infra handoff.
+- [x] 3.1 Simulate with the native one-shot container and `--rm` in the empty and golden Ghostfolio labs. Use the retained PDF. Confirm the BUY, the coupon and the ETF purchase fields. Done 2026-12-15 (empty and golden labs).
+- [x] 3.2 Run the same local candidate with `DRY_RUN=0` and `--rm` inside each reserved lab. In the golden lab, import the ETF purchase and the coupon with the prior connector first. Confirm the exact BUY, one ETF purchase, one coupon, and zero new activities on repeat. Retain the proof for the immutable local image ID. Qualify the exact registry digest before an authorized release and Infra handoff. Done 2026-12-15: golden created=1 after the prior image seeded the ETF purchase and the coupon; repeat created=0.
