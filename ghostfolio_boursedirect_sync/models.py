@@ -47,7 +47,7 @@ class Trade:
     brokerage: Decimal | None = None
     legacy: LegacyNoticeEvidence | None = field(default=None, compare=False, hash=False, repr=False)
     net_cash: Decimal | None = field(default=None, compare=False, hash=False, repr=False)
-    operation_label: Literal["AMORTISSEMENT PARTIEL"] | None = None
+    operation_label: Literal["AMORTISSEMENT PARTIEL", "DIVIDENDE OPTIONNEL"] | None = None
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,7 @@ class TTF:
 
 @dataclass(frozen=True)
 class NoticeStop:
-    code: Literal["share_count_change", "unknown_operation"]
+    code: Literal["share_count_change", "unknown_operation", "amount_check_failed"]
     isin: str | None
     date: date | None = field(default=None, compare=False)
 

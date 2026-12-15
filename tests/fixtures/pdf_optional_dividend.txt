@@ -1,0 +1,28 @@
+  COMPTE N° TESTACCOUNT EUR PEA        TEST ACCOUNTEUR PEA
+
+       Date                                                            Désignation                                                             Débit (€)                               Crédit (€)
+
+
+
+   11/12/2026           COUPONS                              FR0004040608                 ABC ARBITRAGE                                                                                                  50,00
+
+                        QUANTITE : -250
+                        PX UN.BRUT : +0,20000                BRUT : +50,00
+                        COMMISSION : +0,00                   CRED. IMPOT : +0,00
+
+   11/12/2026           ACHAT COMPTANT                       FR0014010HV4                 AM.M.W.2X L.UC.ETF                                                   960,50
+
+                        QUANTITE : +200
+                        COURS : +4,793                       BRUT : +958,60
+                        COURTAGE : +1,90                     TVA : +0,00
+
+                        Heure Execution: 10:41:30             Lieu: EURONEXT - EURONEXT PARIS
+
+
+
+   24/11/2026           DIVIDENDE OPTIONNEL                  FR0004040608                 ABC ARBITRAGE                                                           0,00
+
+                        QUANTITE : +12
+                        COURS : +4,540000000
+
+   24/11/2026           ESPECES SUR OST                      FR0004040608                 REINVESTISSEMENT                                                      54,48

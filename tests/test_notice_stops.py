@@ -5,6 +5,8 @@ have different ISINs. Same-ISIN and unknown-label cases are explicit alterations
 No test claims real Paperless/Ghostfolio acceptance.
 """
 
+import re
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -21,6 +23,109 @@ def corporate_text():
 
 def capital_repayment_text():
     return (FIXTURES / "pdf_capital_repayment.txt").read_text()
+
+
+OPTIONAL_DIVIDEND_SYMBOLS = {"FR0004040608": "ABCA.PA", "FR0014010HV4": "ETF.PA"}
+# Captured with the connector before it recognized the two reinvestment rows.
+OPTIONAL_DIVIDEND_COUPON = "BD#v3#TESTACCOUNT:DIVIDEND:c2ccd56ec3e07f13.38de1e35c56f151f"
+OPTIONAL_DIVIDEND_ETF = "BD#v3#TESTACCOUNT:BUY:c2ccd56ec3e07f13.21ec3da2c7821ae2"
+
+
+def optional_dividend_text():
+    return (FIXTURES / "pdf_optional_dividend.txt").read_text()
+
+
+def test_optional_dividend_import_preserves_markers_and_repeats_safely(monkeypatch):
+    ledger = []
+    code, _, written = run_notices(monkeypatch, {1: optional_dividend_text()}, dry_run=False,
+                                   ledger=ledger, symbols=OPTIONAL_DIVIDEND_SYMBOLS)
+    assert code == 0 and len(written) == 3
+    by_kind = {(row["symbol"], row["type"]): row for row in written}
+    buy = by_kind["ABCA.PA", "BUY"]
+    assert (buy["date"], buy["quantity"], buy["unitPrice"], buy["fee"], buy["currency"]) == (
+        "2026-12-11T00:00:00+00:00", 12, Decimal("4.54"), 0, "EUR")
+    marker, separator, label = buy["comment"].partition("\n\n")
+    assert marker.startswith("BD#v3#TESTACCOUNT:BUY:") and separator and label == "DIVIDENDE OPTIONNEL"
+    coupon = by_kind["ABCA.PA", "DIVIDEND"]
+    assert (coupon["quantity"], coupon["unitPrice"], coupon["comment"]) == (1, 50, OPTIONAL_DIVIDEND_COUPON)
+    assert by_kind["ETF.PA", "BUY"]["comment"] == OPTIONAL_DIVIDEND_ETF
+
+    code, _, written = run_notices(monkeypatch, {1: optional_dividend_text()}, dry_run=False,
+                                   ledger=ledger, symbols=OPTIONAL_DIVIDEND_SYMBOLS)
+    assert code == 0 and written == [] and len(ledger) == 3
+
+
+def test_optional_dividend_creates_only_the_buy_with_prior_activities(monkeypatch):
+    head, coupon, etf, _, _ = re.split(r"(?m)(?=^   \d{2}/\d{2}/\d{4})", optional_dividend_text())
+    ledger = []
+    code, _, prior = run_notices(monkeypatch, {1: head + coupon + etf}, dry_run=False,
+                                 ledger=ledger, symbols=OPTIONAL_DIVIDEND_SYMBOLS)
+    assert code == 0
+    assert {row["comment"] for row in prior} == {OPTIONAL_DIVIDEND_COUPON, OPTIONAL_DIVIDEND_ETF}
+
+    code, _, written = run_notices(monkeypatch, {1: optional_dividend_text()}, dry_run=False,
+                                   ledger=ledger, symbols=OPTIONAL_DIVIDEND_SYMBOLS)
+    assert code == 0 and len(written) == 1 and len(ledger) == 3
+    assert (written[0]["symbol"], written[0]["type"]) == ("ABCA.PA", "BUY")
+
+
+def test_optional_dividend_preserves_an_existing_capital_repayment_marker(monkeypatch):
+    _, repayment = capital_repayment_text().split("AMORTISSEMENT PARTIEL", 1)
+    derived = optional_dividend_text() + "   03/12/2026           AMORTISSEMENT PARTIEL" + repayment
+    symbols = {**OPTIONAL_DIVIDEND_SYMBOLS, "NL0013654783": "PRX.AS"}
+
+    code, _, written = run_notices(monkeypatch, {1: derived}, dry_run=False, symbols=symbols)
+    assert code == 0
+    payment, = (row for row in written if row.symbol == "PRX.AS")
+    assert payment.comment.partition("\n")[0] == "BD#v3#TESTACCOUNT:DIVIDEND:9488ba8771fadbca.490892302994e3f3"
+
+
+@pytest.mark.parametrize(("removed", "duplicated", "error"), [
+    ("coupon", None, "unknown_operation"),
+    ("delivery", None, "unknown_operation"),
+    ("debit", None, "unknown_operation"),
+    (None, "coupon", "unknown_operation"),
+    (None, "pair", "unknown_operation"),
+    (None, None, "amount_check_failed"),
+])
+def test_optional_dividend_stops_only_the_affected_security(removed, duplicated, error, monkeypatch, caplog):
+    head, coupon, etf, delivery, debit = re.split(r"(?m)(?=^   \d{2}/\d{2}/\d{4})", optional_dividend_text())
+    rows = {"coupon": coupon, "etf": etf, "delivery": delivery, "debit": debit}
+    if removed:
+        rows.pop(removed)
+    if duplicated:
+        rows["copy"] = coupon if duplicated == "coupon" else delivery + debit
+    if error == "amount_check_failed":
+        rows["debit"] = debit.replace("54,48", "54,481")
+    derived = head + "".join(rows.values())
+    # A done tag can waive an unsupported operation, but cannot clear an amount error.
+    done = (1,) if error == "amount_check_failed" else ()
+    code, resolved, written = run_notices(monkeypatch, {1: derived}, done, dry_run=False,
+                                          symbols=OPTIONAL_DIVIDEND_SYMBOLS)
+    assert code == 1 and error in caplog.text
+    assert resolved == ["FR0014010HV4"]
+    assert [row.symbol for row in written] == ["ETF.PA"]
+    if error == "amount_check_failed":
+        assert written[0].comment == OPTIONAL_DIVIDEND_ETF
+
+
+@pytest.mark.parametrize("field", ["COURS : +4,540000000", "54,48"])
+def test_optional_dividend_missing_required_field_is_unreadable(field, monkeypatch, caplog):
+    derived = optional_dividend_text().replace(field, "")
+    code, _, written = run_notices(monkeypatch, {1: derived}, dry_run=False, symbols=OPTIONAL_DIVIDEND_SYMBOLS)
+    assert code == 1 and written == [] and "notice_unreadable" in caplog.text
+
+
+def test_optional_dividend_cash_counts_both_movements_once():
+    from ghostfolio_boursedirect_sync import cash
+    from ghostfolio_boursedirect_sync.models import Statement
+
+    notice = notices.parse_text(optional_dividend_text())
+    statement = Statement("TESTACCOUNT", date(2026, 11, 1), Decimal("1000.00"),
+                          date(2026, 11, 30), Decimal("1000.00"), ())
+
+    result = cash.calculate([statement], [notice, notice], "TESTACCOUNT")
+    assert result.amount == Decimal("35.02") and result.notices == 1
 
 
 def test_capital_repayment_preserves_exact_source_cash_and_share_count():
@@ -162,7 +267,7 @@ def test_real_division_rows_do_not_hide_the_independent_coupon():
         ("share_count_change", "FR0000000002"), ("share_count_change", "FR0000000002")]
 
 
-def run_notices(monkeypatch, texts, done=(), *, dry_run=True, ledger=None, drop_readback_notes=False):
+def run_notices(monkeypatch, texts, done=(), *, dry_run=True, ledger=None, drop_readback_notes=False, symbols=None):
     from ghostfolio_boursedirect_sync import app, config, ghostfolio, paperless
     from ghostfolio_boursedirect_sync.models import ActivityIndex, Settings
 
@@ -177,10 +282,12 @@ def run_notices(monkeypatch, texts, done=(), *, dry_run=True, ledger=None, drop_
     monkeypatch.setattr(ghostfolio, "find_account", lambda *_: "target")
     monkeypatch.setattr(ghostfolio, "read_activities", lambda *_: ActivityIndex((), {}, {}))
     resolved, written = [], []
+    symbols = symbols or {"NL0013654783": "PRX.AS", "FR0000000001": "EXAMPLE.PA"}
+    isins = {symbol: isin for isin, symbol in symbols.items()}
 
     def lookup(*args):
         resolved.append(args[-1])
-        return "PRX.AS" if args[-1] == "NL0013654783" else "EXAMPLE.PA"
+        return symbols.get(args[-1], "EXAMPLE.PA")
 
     monkeypatch.setattr(ghostfolio, "lookup_symbol", lookup)
     if ledger is None:
@@ -195,7 +302,7 @@ def run_notices(monkeypatch, texts, done=(), *, dry_run=True, ledger=None, drop_
                 written.append(row)
                 comment = row["comment"].partition("\n")[0] if drop_readback_notes else row["comment"]
                 ledger.append({**row, "comment": comment, "id": f"created-{len(ledger)}", "assetProfile": {
-                    "symbol": row["symbol"], "dataSource": "YAHOO", "isin": "NL0013654783"}})
+                    "symbol": row["symbol"], "dataSource": "YAHOO", "isin": isins[row["symbol"]]}})
             return SimpleNamespace(status_code=201)
 
         monkeypatch.setattr(ghostfolio, "read_activities", lambda *_: ghostfolio.index_existing_activities(

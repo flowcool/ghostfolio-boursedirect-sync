@@ -40,25 +40,25 @@ def trade_content(trade: Trade) -> str:
     return json.dumps(values, separators=(",", ":"))
 
 
-def notice_namespace(notice: Notice, *, include_repayments: bool = True) -> str:
+def notice_namespace(notice: Notice, *, labels: set[str] | None = None) -> str:
     """BD adapter of source identity: rows, not regenerated PDF bytes.
 
     Legacy notice_identity uses normalized source fields (legacy-wip:4256).
     Sorting preserves duplicate multiplicity and removes page/row-order effects.
     """
-    trades = (trade_content(trade) for trade in notice.trades if include_repayments or not trade.operation_label)
+    trades = (trade_content(trade) for trade in notice.trades
+              if labels is None or trade.operation_label is None or trade.operation_label in labels)
     basis = json.dumps([notice.account_ref, sorted(trades)], separators=(",", ":"))
     return hashlib.sha256(basis.encode()).hexdigest()[:16]
 
 
 def ranked_trades(notice: Notice) -> Iterator[tuple[Trade, str, int]]:
-    namespace = notice_namespace(notice)
-    # Keep the identities of rows supported before the repayment was recognized.
-    ordinary_namespace = (notice_namespace(notice, include_repayments=False)
-                          if any(trade.operation_label for trade in notice.trades) else namespace)
+    # Each labelled operation keeps the ordinary rows and its own label in its namespace.
+    namespaces = {label: notice_namespace(notice, labels={label} if label else set())
+                  for label in {trade.operation_label for trade in notice.trades}}
     ranks: Counter[Trade] = Counter()
     for trade in notice.trades:
-        yield trade, namespace if trade.operation_label else ordinary_namespace, ranks[trade]
+        yield trade, namespaces[trade.operation_label], ranks[trade]
         ranks[trade] += 1
 
 
