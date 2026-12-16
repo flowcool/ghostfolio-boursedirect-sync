@@ -4,6 +4,7 @@ name: PR release labels
 # notes (.github/release.yml) are grouped. Never a required check, never fails.
 #
 # Fork PRs get a read-only GITHUB_TOKEN and receive no labels from this workflow.
+# Title and body edits alone do not trigger this workflow.
 # Run the label script from the base commit. Treat the PR title, labels and body
 # as data.
 on:

@@ -99,9 +99,10 @@ failure recovery, registry visibility and the operator checklist.
 
 `release.yml` groups GitHub-generated notes by label. `pr-release-labels.yml`
 derives advisory labels from conventional PR titles. It runs on
-`pull_request_target` using the base-branch workflow and script; it must not
-check out or execute PR-head code. A breaking-change or compatibility PR should
-fill in the release-impact section of the PR template.
+`pull_request` when a PR opens or a label changes. It runs the script from the
+base commit. Fork PRs get a read-only token and need manual labels. For a
+breaking-change or compatibility PR, fill in the release-impact section of the
+PR template.
 
 ## Rollback
 
