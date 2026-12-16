@@ -69,6 +69,13 @@ jobs:
           python-version: "3.15.3"
           cache: pip
           cache-dependency-path: requirements*.txt
+      - name: Install PDF extraction test dependency
+        run: |
+          if ! command -v pdftotext; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends poppler-utils
+          fi
+          pdftotext -v
       - name: Install pinned test dependencies
         run: |
           python -m pip install -r requirements-dev.txt
