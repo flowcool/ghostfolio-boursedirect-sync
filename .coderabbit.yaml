@@ -35,7 +35,7 @@ reviews:
   path_instructions:
     - path: "scripts/label_pr_release.py"
       instructions: >-
-        CI helper run by a pull_request_target workflow with a write token: it
+        CI helper run from the base commit by a pull_request workflow. It
         may only read the event payload and add release-note labels through the
         GitHub API, must never execute or import pull request content, and must
         never log the token.
@@ -47,8 +47,6 @@ reviews:
     - path: ".github/**"
       instructions: >-
         Actions pinned by commit SHA, least-privilege permissions, no
-        pull_request_target with untrusted checkout (it is used only by
-        pr-release-labels.yml, which must never check out the PR head), no
-        secrets in PR workflows.
+        untrusted checkout with a write token, no secrets in PR workflows.
 chat:
   art: false
