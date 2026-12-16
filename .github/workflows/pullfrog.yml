@@ -22,7 +22,7 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      # Keep the review enabled when required PR data is unavailable.
+      # Local addition: Keep the review enabled when required PR data is unavailable.
       - name: Check documentation and Renovate review exemptions
         id: scope
         env:
