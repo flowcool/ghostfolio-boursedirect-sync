@@ -57,11 +57,11 @@ def test_bad_delivery_state_keeps_actions_eligible_without_overwrite(tmp_path, m
 
 
 def test_failed_run_never_announces_actions_cleared(tmp_path, monkeypatch):
-    from ghostfolio_boursedirect_sync import activity_review, app, config, notify
+    from ghostfolio_boursedirect_sync import app, config, notify, review_values
 
     filename = str(tmp_path / "review.yaml")
     monkeypatch.setenv("ACTIVITY_REVIEW_FILE", filename)
-    context = activity_review.fingerprint([os.environ.get(key, "") for key in
+    context = review_values.fingerprint([os.environ.get(key, "") for key in
         ("GHOST_HOST", "GHOST_ACCOUNT_NAME", "BD_ACCOUNT_REF", "PAPERLESS_URL")])
     confirmed = grouped.plan_action_notification({"review_approval": {"private-event"}}, filename, context)
     assert grouped.confirm_action_notification(confirmed)

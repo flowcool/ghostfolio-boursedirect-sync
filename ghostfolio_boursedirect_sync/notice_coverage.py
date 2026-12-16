@@ -1,7 +1,7 @@
 """Read-only available-notice diagnosis; approved BD-specific adaptation.
 
 Reuses IBKR 23cb762 activity_reconciliation.py exact interval arithmetic and
-activity_review.py candidate evidence. Selection is never proof of absence.
+review candidate evidence. Selection is never proof of absence.
 """
 
 import logging
@@ -11,8 +11,7 @@ from decimal import Decimal, localcontext
 from zoneinfo import ZoneInfo
 
 from ghostfolio_boursedirect_sync import activity_reconciliation as rules
-from ghostfolio_boursedirect_sync import activity_review as review
-from ghostfolio_boursedirect_sync import sync
+from ghostfolio_boursedirect_sync import review_matching, review_values, sync
 from ghostfolio_boursedirect_sync.ghostfolio import identity_marker
 from ghostfolio_boursedirect_sync.models import (
     Activity,
@@ -58,18 +57,18 @@ def report(matching: list[tuple[DocumentReference, Notice]], mapping: dict[str, 
                 raise RuntimeError("owned_activity_conflict")
             unique[marker] = event
             documents.setdefault(marker, document)
-    events = review.source_events(list(unique.values()), "coverage", {})
+    events = review_matching.source_events(list(unique.values()), "coverage", {})
     raw = list(existing.raw_rows)
-    manual = review.manual_history_pairs(events, raw, timezone)
+    manual = review_matching.manual_history_pairs(events, raw, timezone)
     for key, event in unique.items():
         exact = list(existing.identities.get(key, ()))
         legacy = [row for row in existing.rows if row.account_id == account
                   and identity_marker(row.comment) in events.get(key, {}).get("legacy", [])]
-        if review.instant(event.date) > datetime.now(UTC):
+        if review_values.instant(event.date) > datetime.now(UTC):
             codes.add("future_activity")
         nearby = [row for row in existing.rows if row.account_id == account and row.active
                   and row.type == event.type and sync._same_security(event, row)
-                  and abs((row.date.astimezone(zone).date() - review.instant(event.date).astimezone(zone).date()).days)
+                  and abs((row.date.astimezone(zone).date() - review_values.instant(event.date).astimezone(zone).date()).days)
                   <= (31 if event.type == "DIVIDEND" else 2)
                   and not row.comment.startswith("BD#v3#")]
         aliases = sync.unresolved_alias_rows(event, existing)
@@ -94,9 +93,9 @@ def report(matching: list[tuple[DocumentReference, Notice]], mapping: dict[str, 
             elif not exact and not legacy and not nearby and aliases:
                 classification = "unresolved association"
             elif identical and same_day and (bool(exact) or (key, row.id) not in manual
-                    or review.mutually_unique((key, row.id), manual)):
+                    or review_matching.mutually_unique((key, row.id), manual)):
                 classification = "conforming"
-            elif (key, row.id) in manual and review.mutually_unique((key, row.id), manual):
+            elif (key, row.id) in manual and review_matching.mutually_unique((key, row.id), manual):
                 classification = "correction candidate"
             else:
                 classification = "unresolved association"
@@ -111,8 +110,8 @@ def report(matching: list[tuple[DocumentReference, Notice]], mapping: dict[str, 
                  classification, documents[key], key, event.date, event.type, event.symbol,
                  event.quantity, event.unit_price, event.fee, event.currency, [r.id for r in candidates])
     if unique:
-        start = min(review.instant(event.date) for event in unique.values())
-        end = max(review.instant(event.date) for event in unique.values()) + timedelta(days=1)
+        start = min(review_values.instant(event.date) for event in unique.values())
+        end = max(review_values.instant(event.date) for event in unique.values()) + timedelta(days=1)
         with localcontext() as arithmetic:
             arithmetic.prec = rules.arithmetic_precision([a.quantity for a in unique.values()],
                                                       [r.quantity for r in existing.rows])

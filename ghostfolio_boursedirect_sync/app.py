@@ -12,7 +12,6 @@ from typing import TypedDict
 
 from ghostfolio_boursedirect_sync import (
     action_notifications,
-    activity_review,
     cash,
     config,
     ghostfolio,
@@ -22,6 +21,11 @@ from ghostfolio_boursedirect_sync import (
     notify,
     outcome,
     paperless,
+    review_codec,
+    review_executor,
+    review_files,
+    review_matching,
+    review_values,
     statements,
     sync,
 )
@@ -30,6 +34,7 @@ from ghostfolio_boursedirect_sync.models import (
     ActivityIndex,
     DocumentReference,
     Notice,
+    ReviewState,
     Selection,
     Settings,
     Source,
@@ -57,7 +62,7 @@ class RunSummary(TypedDict):
     excluded_rows: int
     excluded_documents: int
     cash_result: str
-    review_state: activity_review.ReviewState | None
+    review_state: ReviewState | None
 
 
 @dataclass(frozen=True)
@@ -315,14 +320,14 @@ def _review_activities(run: RunState, acquired: Source, parsed: ParsedSource,
     held = summary["held"]
     if settings.activity_review_file and not parsed.blocking_unreadable:
         try:
-            review_state = activity_review.open_review(
+            review_state = review_files.open_review(
                 settings.activity_review_file, [p for p in (settings.mapping_file, settings.notice_dir,
                     settings.notice_waiver_file) if p])
             summary["review_state"] = review_state
             evidence = {marker: [entry for entry in parsed.evidence if entry["id"] in resolved.source_documents[marker]]
                         for marker in unique}
-            events = activity_review.source_events(list(unique.values()), settings.bd_account_ref, evidence)
-            result = activity_review.process_review(review_state, settings, token, events, account_id=account_id,
+            events = review_matching.source_events(list(unique.values()), settings.bd_account_ref, evidence)
+            result = review_executor.process_review(review_state, settings, token, events, account_id=account_id,
                                                     source_check=lambda: notice_source.verify(settings, acquired))
             errors.update(result.codes)
             held = result.held
@@ -330,7 +335,7 @@ def _review_activities(run: RunState, acquired: Source, parsed: ParsedSource,
             summary["corrected"] = result.corrected
             summary["review_counts"] = result.counts
             for item in review_state["document"]["proposals"].values():
-                if not activity_review.proposal_holds(item):
+                if not review_codec.proposal_holds(item):
                     continue
                 if not item["actionable"]:
                     actions.setdefault("review_evidence", set()).add(item["source event"])
@@ -350,8 +355,8 @@ def _review_activities(run: RunState, acquired: Source, parsed: ParsedSource,
                 code = "review_unavailable"
             raise RuntimeError(code) from None
     elif not settings.activity_review_file:
-        events = activity_review.source_events(list(unique.values()), settings.bd_account_ref, {})
-        manual_held = activity_review.manual_history_holds(
+        events = review_matching.source_events(list(unique.values()), settings.bd_account_ref, {})
+        manual_held = review_matching.manual_history_holds(
             events, list(existing.raw_rows), settings.timezone or "UTC")
         held.update(manual_held)
         if manual_held:
@@ -379,7 +384,7 @@ def _select_activities(run: RunState, parsed: ParsedSource, ranked: RankedSource
     cutoff = settings.import_create_from
     held, unique = summary["held"], resolved.unique
     eligible = [candidate for marker, candidate in unique.items() if marker not in held
-                and (not cutoff or activity_review.instant(candidate.date).date() >= cutoff)]
+                and (not cutoff or review_values.instant(candidate.date).date() >= cutoff)]
     selected = sync.select_account_activities(eligible, existing, current_markers=unique.keys())
     summary["proposals"] = len(selected.activities)
     summary["duplicates"] = selected.duplicates + resolved.source_duplicates
@@ -518,7 +523,7 @@ def _log_final_evidence(summary: RunSummary) -> None:
         log.info("Review summary: %s", "disabled" if review_disabled else "unavailable")
     review_state = summary["review_state"]
     if review_state is not None:
-        activity_review.close_review(review_state)
+        review_files.close_review(review_state)
 
 
 def run_sync(errors: set[str], *, invalid_schedule: bool = False,
@@ -586,7 +591,7 @@ def main(*, invalid_schedule: bool = False) -> int:
     protected = [Path(value) for value in (os.environ.get("MAPPING_FILE", ""),
                  os.environ.get("ACTIVITY_REVIEW_FILE", ""), os.environ.get("NOTICE_DIR", ""),
                  os.environ.get("NOTICE_WAIVER_FILE", "")) if value]
-    context = activity_review.fingerprint([os.environ.get(key, "") for key in
+    context = review_values.fingerprint([os.environ.get(key, "") for key in
         ("GHOST_HOST", "GHOST_ACCOUNT_NAME", "BD_ACCOUNT_REF", "PAPERLESS_URL")])
     # IBKR v4.3.4 app.py:606-615: incomplete runs cannot certify resolution.
     plan = None if code else action_notifications.plan_action_notification(actions,

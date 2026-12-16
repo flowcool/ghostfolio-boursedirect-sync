@@ -8,15 +8,15 @@ import time
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
-from ghostfolio_boursedirect_sync.activity_review import (
+from ghostfolio_boursedirect_sync.outcome import ACTION_INSTRUCTIONS
+from ghostfolio_boursedirect_sync.review_files import (
     atomic_yaml,
     file_bytes,
-    fingerprint,
     open_lock,
     read_yaml,
     safe_path,
 )
-from ghostfolio_boursedirect_sync.outcome import ACTION_INSTRUCTIONS
+from ghostfolio_boursedirect_sync.review_values import fingerprint
 
 log = logging.getLogger(__name__)
 REMINDER_SECONDS = 7 * 24 * 60 * 60

@@ -576,7 +576,7 @@ def test_moved_owned_identity_remains_failure_with_review(settings, tmp_path, mo
 
     from test_activity_review import sample
 
-    from ghostfolio_boursedirect_sync import activity_review
+    from ghostfolio_boursedirect_sync import review_executor, review_matching
 
     row, event, events = sample()
     row["accountId"] = "other-account"
@@ -588,8 +588,8 @@ def test_moved_owned_identity_remains_failure_with_review(settings, tmp_path, mo
     monkeypatch.setattr(ghostfolio, "exchange_token", lambda _: "offline")
     monkeypatch.setattr(ghostfolio, "find_account", lambda *_: "target")
     monkeypatch.setattr(ghostfolio, "read_activities", lambda *_: ActivityIndex((), {}, {}))
-    monkeypatch.setattr(activity_review, "source_events", lambda *_: events)
-    monkeypatch.setattr(activity_review, "snapshot_rows", lambda _: [row])
+    monkeypatch.setattr(review_matching, "source_events", lambda *_: events)
+    monkeypatch.setattr(review_executor, "snapshot_rows", lambda _: [row])
     put = Mock(side_effect=AssertionError("unexpected PUT"))
     post = Mock(side_effect=AssertionError("unexpected POST"))
     monkeypatch.setattr(requests, "put", put)
