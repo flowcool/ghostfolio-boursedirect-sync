@@ -61,7 +61,8 @@ def account_response(balance="0.00", **changes):
 
 
 @pytest.mark.parametrize("dry, stored, result, writes", [
-    (True, "0", "simulated", 0), (False, "228.66", "unchanged", 0), (False, "0", "updated", 1)])
+    (True, "0", "simulated", 0), (True, "228.66", "unchanged", 0),
+    (False, "228.66", "unchanged", 0), (False, "0", "updated", 1)])
 def test_cash_http_exact_dto_and_readback(settings, monkeypatch, dry, stored, result, writes):
     get = Mock(side_effect=[account_response(stored), account_response("228.66")])
     put = Mock(return_value=Mock(status_code=200))
@@ -192,6 +193,89 @@ def test_cash_failure_notification_is_user_action():
     from ghostfolio_boursedirect_sync import outcome
     assert "cash_unavailable" not in outcome.FAILURE_CODES
     assert outcome.notification_summary({"cash_unavailable"}).startswith("Action required: cash_unavailable.")
+
+
+@pytest.mark.parametrize("row_date, blocked", [
+    ("30/01/2025", False), ("31/01/2025", False), ("01/10/2026", True),
+])
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_custody_fee_date_gates_cash(settings, monkeypatch, tmp_path, caplog, row_date, blocked, dry_run):
+    source, post, _ = folder_cycle(settings, monkeypatch, tmp_path, CASH_BALANCE=1, DRY_RUN=int(dry_run))
+    custody = (FIXTURES / "pdf_custody.txt").read_text().replace("01/10/2026", row_date)
+    (source / "custody.pdf").write_text(custody)
+    (source / "statement.pdf").write_bytes((FIXTURES / "pdf_statement.txt").read_bytes())
+    get = Mock(side_effect=[account_response(), account_response("925.00")])
+    put = Mock(return_value=Mock(status_code=200))
+    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(requests, "put", put)
+    errors = set()
+    with caplog.at_level("INFO"):
+        assert app.run_sync(errors) == 0
+    assert errors == ({"cash_unavailable"} if blocked else set())
+    assert get.call_count == (0 if blocked else 1 if dry_run else 2)
+    assert put.call_count == int(not blocked and not dry_run)
+    if put.called:
+        assert json.loads(put.call_args.kwargs["data"], parse_float=Decimal)["balance"] == Decimal("925.00")
+    assert f"cash={'unavailable' if blocked else 'simulated' if dry_run else 'updated'}" in caplog.text
+    assert any(record.levelname == "INFO" and record.message.startswith("custody_fee_ignored ")
+               for record in caplog.records)
+    post.assert_not_called()
+
+
+@pytest.mark.parametrize("row_date, blocked", [
+    ("30/01/2025", False), ("31/01/2025", False), ("08/06/2026", True),
+])
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_historical_stopped_row_date_gates_cash(settings, monkeypatch, caplog, row_date, blocked, dry_run):
+    from test_import_cutoff import run_cycle
+
+    stopped = (FIXTURES / "pdf_unknown_attribution.txt").read_text().replace("08/06/2026", row_date)
+    post, _ = run_cycle(settings, monkeypatch, {
+        1: stopped,
+        2: (FIXTURES / "pdf_statement.txt").read_text(),
+    }, cash_balance=True, dry_run=dry_run)
+    update = Mock(return_value="simulated" if dry_run else "updated")
+    monkeypatch.setattr(ghostfolio, "update_cash_balance", update)
+    errors = set()
+    with caplog.at_level("INFO"):
+        assert app.run_sync(errors) == 0
+    assert errors == ({"cash_unavailable"} if blocked else set())
+    assert update.call_count == int(not blocked)
+    if not blocked:
+        assert update.call_args.args[-1] == Decimal("925.00")
+    post.assert_not_called()
+
+
+@pytest.mark.parametrize("selected", [False, True])
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("case", ["covered_stop", "later_stop", "review_approval"])
+def test_action_errors_gate_cash_independently_of_selection(
+    settings, monkeypatch, tmp_path, caplog, selected, dry_run, case,
+):
+    source, post, _ = folder_cycle(settings, monkeypatch, tmp_path, CASH_BALANCE=1, DRY_RUN=int(dry_run))
+    (source / "statement.pdf").write_bytes((FIXTURES / "pdf_statement.txt").read_bytes())
+    if case != "review_approval":
+        stopped = (FIXTURES / "pdf_unknown_attribution.txt").read_text()
+        if case == "covered_stop":
+            stopped = stopped.replace("08/06/2026", "31/01/2025")
+        (source / "stopped.pdf").write_text(stopped)
+    if selected:
+        (source / "buy.pdf").write_bytes((FIXTURES / "pdf_buy.txt").read_bytes())
+    update = Mock()
+    monkeypatch.setattr(ghostfolio, "update_cash_balance", update)
+    errors = {"review_approval"} if case == "review_approval" else set()
+    with caplog.at_level("INFO"):
+        assert app.run_sync(errors) == int(case != "review_approval")
+    expected = {"review_approval"} if case == "review_approval" else {"unknown_operation"}
+    if case == "later_stop":
+        expected.add("cash_unavailable")
+        assert "unaccounted rows after statement closing" in caplog.text
+    else:
+        assert "Cash blocked: run requires user action" in caplog.text
+    assert errors == expected
+    assert "cash=unavailable" in caplog.text
+    assert post.call_count == int(selected and not dry_run)
+    update.assert_not_called()
 
 
 def test_later_orphan_ttf_prevents_partial_cash():

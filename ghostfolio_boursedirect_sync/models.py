@@ -68,10 +68,14 @@ class NoticeStop:
 class Notice:
     account_ref: str
     trades: tuple[Trade, ...]
-    custody_fees: int = 0
+    custody_fee_dates: tuple[date, ...] = ()
     inferred_brokerages: int = 0
     ttf_rows: tuple[TTF, ...] = ()
     stops: tuple[NoticeStop, ...] = ()
+
+    @property
+    def custody_fees(self) -> int:
+        return len(self.custody_fee_dates)
 
 
 @dataclass(frozen=True)
