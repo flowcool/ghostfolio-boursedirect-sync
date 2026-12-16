@@ -56,8 +56,8 @@ Dependabot security updates remain enabled in repository settings. Renovate's
 `vulnerabilityAlerts` and `osvVulnerabilityAlerts` are disabled, so Dependabot
 remains the security update PR author while Renovate handles ordinary updates.
 Dependabot version PR limits are zero; this does not disable security PRs. All
-merges remain manual. Existing CI and final-head Pullfrog review requirements
-still apply; review filters include `renovate.json`.
+merges remain manual. Follow the [review rules](../AGENTS.md#method-same-as-ibkr)
+for Renovate PRs. Review filters include `renovate.json`.
 
 Validate repository configuration with the official validator (Node 24.11+):
 
