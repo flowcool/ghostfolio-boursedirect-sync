@@ -1,10 +1,20 @@
 """Statement cash adaptation approved in statement-cash-balance, decision 3."""
 
 from collections.abc import Sequence
+from datetime import date
 from decimal import Decimal, localcontext
 
 from ghostfolio_boursedirect_sync import statements, sync
 from ghostfolio_boursedirect_sync.models import CashBalance, Notice, Statement
+
+
+def unaccounted_rows(notices: Sequence[Notice], closing_date: date) -> int:
+    """Count rows that the account's latest closing does not cover."""
+    return sum(
+        sum(day > closing_date for day in notice.custody_fee_dates)
+        + sum(stop.date is not None and stop.date > closing_date for stop in notice.stops)
+        for notice in notices
+    )
 
 
 def calculate(source: Sequence[Statement], notices: Sequence[Notice], account: str) -> CashBalance:
