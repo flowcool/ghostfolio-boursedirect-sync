@@ -1,4 +1,5 @@
   COMPTE N°                      TEST ACCOUNTEUR PEA
+       Date                                                                                                                                     Débit (€)                               Crédit (€)
 
    09/07/2026           COUPONS                              FR0000000001 ANONYMIZED SECURITY                                                                                                   10,00
 
