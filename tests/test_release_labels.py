@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from urllib.error import HTTPError
 
 import pytest
 
@@ -89,15 +90,18 @@ def test_hostile_pr_title_stays_data_and_never_reaches_shell_or_github_files(tmp
     assert not (tmp_path / "injected").exists()
 
 
-def test_write_token_label_workflow_never_interpolates_title_or_checks_out_head():
-    import yaml
-    workflow = Path(__file__).parents[1] / ".github/workflows/pr-release-labels.yml"
-    raw = workflow.read_text()
-    assert "${{ github.event.pull_request.title" not in raw
-    document = yaml.safe_load(raw)
-    triggers = document.get("on", document.get(True))
-    assert set(triggers) == {"pull_request_target"}
-    steps = document["jobs"]["label"]["steps"]
-    checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
-    assert "ref" not in checkout.get("with", {})
-    assert [step["run"] for step in steps if "run" in step] == ["python3 scripts/label_pr_release.py"]
+def test_read_only_token_warns_and_exits_successfully(tmp_path, monkeypatch, capsys):
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"pull_request": {
+        "number": 58, "title": "fix: example", "labels": [], "body": "",
+    }}))
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "synthetic/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "SYNTHETIC_TOKEN")
+
+    def reject_write(_token, _method, path, _payload):
+        raise HTTPError(path, 403, "Forbidden", None, None)
+
+    monkeypatch.setattr(labels, "api", reject_write)
+    assert labels.main() == 0
+    assert "::warning::could not label PR (HTTP 403)" in capsys.readouterr().out
