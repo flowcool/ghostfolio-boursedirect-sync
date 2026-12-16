@@ -392,10 +392,10 @@ def update_cash_balance(settings: Settings, token: str, account_id: str, balance
     if not balance.is_finite():
         raise RuntimeError("cash_unavailable")
     account = read_cash_account(settings, token, account_id)
-    if settings.dry_run:
-        return "simulated"
     if account["balance"] == balance:
         return "unchanged"
+    if settings.dry_run:
+        return "simulated"
     payload = {key: account[key] for key in ("currency", "id", "name", "platformId")}
     payload["balance"] = balance
     try:
