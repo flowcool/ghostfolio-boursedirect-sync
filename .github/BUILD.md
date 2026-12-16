@@ -7,7 +7,7 @@ run the versioned offline Python suite. The container workflow builds,
 smoke-checks and scans the native AMD64 image without publishing it. Both native
 architectures are built and scanned during candidate preparation. This defers
 ARM64-specific failures, including the Supercronic checksum, to that gate.
-When the Docker Hub token is available, image workflows log in before Buildx setup to reduce pull rate-limit failures.
+Set the `DOCKERHUB_USERNAME` repository variable and the `DOCKERHUB_TOKEN` Actions secret to log in before Buildx setup and reduce pull rate-limit failures. Dependabot PRs use anonymous pulls unless you also set a `DOCKERHUB_TOKEN` Dependabot secret.
 
 CodeQL and Dependency Review run when a PR opens ready for review or when a draft
 becomes ready. Opening a draft skips these jobs.
