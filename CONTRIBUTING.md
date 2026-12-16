@@ -66,8 +66,8 @@ Documentation-only PRs still skip application and security analysis. The opening
 or ready event records their required scope results.
 
 CI checks the typed package, the retained offline suite, documentation links,
-whitespace, the native image and dependency security. Pullfrog reviews the final
-code head. It is the only PR reviewer; no pre-PR review subagents are required.
+whitespace, the native image and dependency security. Follow the
+[review rules](AGENTS.md#method-same-as-ibkr) for the final head.
 Documentation-only PRs run only local-link and whitespace checks. They skip
 application tests, images, dependency review and CodeQL. Code PRs retain these
 checks. The required `analyze` job blocks CodeQL errors and security findings
