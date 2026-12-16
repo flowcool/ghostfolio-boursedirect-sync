@@ -127,7 +127,7 @@ your own project. This project: `ghostfolio-boursedirect-sync`.
   as a draft. Mark it ready after the final push. After a later push, run
   `gh pr ready <n> --undo`, then `gh pr ready <n>` again. This also applies to
   bot and docs-only PRs. See [PR steps](CONTRIBUTING.md#pull-requests).
-  Renovate PRs skip Pullfrog and CodeRabbit and merge on green CI via `pr-ship`.
+  Renovate PRs skip Pullfrog and CodeRabbit and merge on green CI via `pr-ship`; major dependency and base-image updates keep the lab gate.
   The required CodeQL and Dependency Review results belong to that head.
   PR images build and scan AMD64; candidates keep AMD64 and ARM64.
   Then run `~/.agents/bin/pr-ship <n> --repo
