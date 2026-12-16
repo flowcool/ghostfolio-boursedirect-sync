@@ -14,6 +14,8 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 from decimal import Decimal
 from hashlib import sha256
@@ -755,15 +757,8 @@ def proposal_holds(item: dict[str, Any]) -> bool:
     return item["status"] not in ("rejected association", "rejected target absent")
 
 
-def refresh_proposals(previous: dict[str, Any], events: dict[str, dict[str, Any]],
-                      rows: list[dict[str, Any]], accounts: dict[str, str],
-                      journal_bindings: set[tuple[str, str, str]] | None = None,
-                      *, reconciliation: str = "off", timezone: str = "UTC"
-                      ) -> tuple[dict[str, Any], set[str]]:
-    """Rebuild evidence; file fields never become replacement input."""
-    by_id = {row["id"]: row for row in rows}
-    if len(by_id) != len(rows):
-        raise RuntimeError("Duplicate destination activity IDs")
+def _validate_proposal_bindings(previous: dict[str, Any], accounts: dict[str, str],
+                                journal_bindings: set[tuple[str, str, str]] | None) -> None:
     for key, old in previous.items():
         if (set(old) - AUTOMATIC_FIELDS - EVIDENCE_FIELDS - REJECTION_FIELDS - QUEUE_FIELDS not in (PROPOSAL_FIELDS, PROPOSAL_FIELDS | DISPLAY_FIELDS) or old["key"] != key
                 or (old["destination account"] != accounts.get(old["source account"])
@@ -776,11 +771,165 @@ def refresh_proposals(previous: dict[str, Any], events: dict[str, dict[str, Any]
                 or re.fullmatch(r"[0-9a-f]{32}", old["review revision"]) is None
                 or key != proposal_key(old["source event"], old["destination account"], old["activity id"], old.get("execution path", "normal run"))):
             raise RuntimeError("Unbound or invalid review proposal")
+
+
+@dataclass(frozen=True)
+class _ProposalChanges:
+    current: dict[str, Any]
+    proposed: dict[str, Any]
+    changes: list[str]
+    diagnostics: dict[str, Any]
+    status: str
+    actionable: bool
+    ttf: bool
+
+
+def _proposal_changes(row: dict[str, Any], event_id: str, event: dict[str, Any], reason: str,
+                      occupied: list[Any], events: dict[str, dict[str, Any]],
+                      migration_pairs: dict[tuple[str, str], dict[str, Any]],
+                      manual_pairs: dict[tuple[str, str], str], timezone: str) -> _ProposalChanges | None:
+    """Return no replacement when the matching activity already satisfies the event."""
+    current: dict[str, Any] = {}
+    proposed = {key: value for key, value in event["values"].items() if key in REPLACED}
+    status, actionable = "pending", True
+    changes: list[str] = []
+    diagnostics: dict[str, Any] = {}
+    ttf = False
+    try:
+        current = values_of(row)
+        proposed = {**current, **proposed}
+        legacy_trade = marker_of(row) in event["legacy"] and event["values"]["type"] != "DIVIDEND"
+        legacy_dividend = (marker_of(row) in event["legacy"] and event["values"]["type"] == "DIVIDEND"
+                           and (event["legacy safe"] or (event_id, row["id"]) in migration_pairs))
+        source = event["values"]
+        manual = reason.startswith("manual ")
+        manual_coupon = reason == "manual coupon hypothesis"
+        asset = profile(row)
+        if (row.get("accountId") != event["destination account"]
+                or row.get("type") != source["type"] or (effective_currency(row) != "EUR" and not manual_coupon)
+                or asset.get("symbol") != source["symbol"] or asset.get("dataSource") != "YAHOO"
+                or (asset.get("isin") and event["isin"] and asset["isin"] != event["isin"])
+                or (source["type"] != "DIVIDEND" and numeric(current["quantity"]) != numeric(source["quantity"]))):
+            raise RuntimeError("owned_activity_conflict" if reason == "exact reference"
+                               else "Immutable activity fields or ISIN conflict")
+        if instant(current["date"]) > datetime.now(UTC):
+            raise RuntimeError("Future destination activity")
+        if (not manual and reason != "exact reference" and not legacy_trade and not legacy_dividend
+                and all(numeric(current[key]) == numeric(proposed[key]) for key in NUMBERS)):
+            # Approved BD duplicate contract, reusing sync._manual_exact:
+            # unchanged legacy values need no authority to replace a hash.
+            return None
+        proposed["comment"] = current["comment"] if manual else replacement_comment(row, event)
+        if reason == "manual fee hypothesis":
+            proposed = {**current, "fee": source["fee"]}
+        _, date_context = reconciliation_rules.date_eligible(
+            "permissive", source["date"], current["date"], source["type"], timezone, local_source=True)
+        if manual and date_context.get("calendar distance") == "0":
+            proposed["date"] = current["date"]
+        diagnostics = {field: {"current": current[field], "source": proposed[field]}
+                       for field in changed_fields(current, proposed)}
+        if legacy_trade or legacy_dividend:
+            proposed = {**current, "comment": proposed["comment"]}
+        reference = marker_of(row)
+        if reference and reference.startswith(("BD#v1#", "BD#v2#")) and reference not in event["legacy"]:
+            raise RuntimeError("Missing reproducible legacy identity inputs")
+        changes = changed_fields(current, proposed)
+        # Dedicated TTF authority changes only fee, even on unowned BUYs.
+        ttf = (not legacy_trade and not legacy_dividend
+               and source["type"] == "BUY" and event.get("brokerage") is not None
+               and numeric(source["fee"]) > numeric(event["brokerage"])
+               and numeric(current["fee"]) == numeric(event["brokerage"])
+               and instant(current["date"]) == instant(source["date"])
+               and numeric(current["quantity"]) == numeric(source["quantity"])
+               and numeric(current["unitPrice"]) == numeric(source["unitPrice"]))
+        if ttf:
+            proposed = {**current, "fee": source["fee"]}
+            changes = ["fee"]
+        payload = update_payload(row, proposed)
+        expected_row(row, payload)
+        if row.get("accountId") != event["destination account"]:
+            raise RuntimeError("Conflicting destination account ownership")
+        if len(occupied) > 1 and not (legacy_dividend and (event_id, row["id"]) in migration_pairs
+                                     and not any(item[2] == event_id for item in occupied)):
+            raise RuntimeError("Reference occupancy conflict")
+        if legacy_trade and sum(other["destination account"] == event["destination account"]
+                                and marker_of(row) in other["legacy"] for other in events.values()) != 1:
+            raise RuntimeError("Conflicting current source claims to legacy activity")
+        if marker_of(row) in event["legacy"] and not legacy_trade and not legacy_dividend:
+            raise RuntimeError("legacy aggregate cannot identify one action")
+        changes = changed_fields(current, proposed)
+        if manual and not mutually_unique((event_id, row["id"]), manual_pairs):
+            raise RuntimeError("Competing manual source or destination candidates")
+        if not changes and (marker_of(row) == event_id or manual):
+            return None
+    except (RuntimeError, ValueError, OverflowError, UnicodeError) as exc:
+        if str(exc) == "owned_activity_conflict":
+            raise
+        actionable, status = False, str(exc)
+        changes = sorted(REPLACED) if not current else changes
+    return _ProposalChanges(current, proposed, changes, diagnostics, status, actionable, ttf)
+
+
+def _build_proposal(key: str, row: dict[str, Any], event_id: str, event: dict[str, Any], reason: str,
+                    occupied: list[Any], previous: dict[str, Any], replacement: _ProposalChanges,
+                    automatic: dict[tuple[str, str], dict[str, Any]], reconciliation: str) -> dict[str, Any]:
+    current, proposed, changes = replacement.current, replacement.proposed, replacement.changes
+    status, actionable = replacement.status, replacement.actionable
+    binding = fingerprint([event, current, occupied])
+    item = {"key": key, "source account": event["source account"], "source event": event_id,
+            "destination account": event["destination account"], "activity id": row["id"],
+            "match reason": reason, "current values": current, "proposed values": proposed,
+            "changed fields": changes, "status": status, "approve": None,
+            "actionable": actionable, "binding": binding, "review revision": uuid4().hex,
+            "source evidence": plain({**event, "payload": wire_values(event["payload"])}),
+            "diagnostic differences": replacement.diagnostics,
+            "date context": "Full instants; proximity uses local calendar dates"}
+    item.update(section="reference_updates" if changes == ["comment"] else "activity_corrections",
+                **{"evidence level": ("blocked" if not actionable else
+                                     "exact" if reason == "exact reference" else "probable"),
+                   "execution path": "normal run"})
+    old = previous.get(key)
+    if old:
+        ignored = {"approve", "status", "review revision", *AUTOMATIC_FIELDS, *EVIDENCE_FIELDS, *REJECTION_FIELDS, *QUEUE_FIELDS}
+        comparison = {k: v for k, v in old.items() if k not in ignored}
+        if comparison == {k: v for k, v in item.items() if k not in ignored}:
+            item["approve"] = old["approve"] if actionable else None
+            item["review revision"] = old["review revision"]
+        else:
+            item["status"] = "changed evidence; approval cleared" if actionable else status
+    auto = automatic.get((event_id, row["id"]))
+    try:
+        numbers = reconciliation_rules.numeric_evidence(event, current)
+    except (RuntimeError, KeyError, ArithmeticError, ValueError):
+        numbers = {"cause": "Missing or unsupported exact financial evidence"}
+    item.update({"automatic eligible": bool(auto and actionable and not reason.startswith("manual ")), "profile": reconciliation, "ttf eligible": bool(replacement.ttf and actionable),
+                 "numeric evidence": numbers,
+                 "profile date context": auto["profile date context"] if auto else {}})
+    association = association_binding(event, current, occupied, marker_of(row)) if current else None
+    item.update({"rejection binding": association, "rejected": False,
+                 "rejection cooldown": int(bool(old and old.get("approve") == "yes"
+                                                and item["approve"] is None)),
+                 "recognized claim": marker_of(row) == event_id or marker_of(row) in event["legacy"]})
+    if old and (old.get("approve") == "reject" or (old.get("rejected") and old.get("approve") is None)):
+        if association and association == old.get("rejection binding") and activity_is_active(row):
+            item.update({"approve": "reject", "rejected": True, "automatic eligible": False,
+                         "status": "rejected association"})
+        else:
+            item.update({"approve": None, "rejection cooldown": 1, "automatic eligible": False,
+                         "status": "association changed; rejection cleared"})
+    elif old and old.get("rejection cooldown"):
+        # This blank candidate was published during the prior cycle.
+        item["rejection cooldown"] = 0
+    return item
+
+
+def _discover_proposals(previous: dict[str, Any], events: dict[str, dict[str, Any]],
+                        rows: list[dict[str, Any]], reconciliation: str, timezone: str
+                        ) -> tuple[dict[str, Any], set[str], set[str]]:
     result: dict[str, Any] = {}
     satisfied: set[str] = set()
     automatic = automatic_pairs(events, rows, reconciliation, timezone)
     migration_pairs = automatic_pairs(events, rows, "permissive", timezone)
-    discovery_timezone = timezone
     manual_pairs = manual_history_pairs(events, rows, timezone)
     manual_conforming: set[str] = set()
     historical_pairs = {(item["source event"], item["destination account"], item["activity id"])
@@ -793,7 +942,7 @@ def refresh_proposals(previous: dict[str, Any], events: dict[str, dict[str, Any]
                           and row.get("accountId") == event["destination account"]))
         for row in sorted(rows, key=lambda item: item["id"]):
             try:
-                reason = manual_pairs.get((event_id, row["id"])) or candidate_reason(row, event, exact_exists, discovery_timezone)
+                reason = manual_pairs.get((event_id, row["id"])) or candidate_reason(row, event, exact_exists, timezone)
             except RuntimeError:
                 continue
             if reason is None:
@@ -801,134 +950,21 @@ def refresh_proposals(previous: dict[str, Any], events: dict[str, dict[str, Any]
             if (event_id, event["destination account"], row["id"]) in historical_pairs:
                 continue
             key = proposal_key(event_id, event["destination account"], row["id"])
-            current: dict[str, Any] = {}
-            proposed = {key: value for key, value in event["values"].items() if key in REPLACED}
-            status, actionable = "pending", True
-            changes: list[str] = []
-            diagnostics: dict[str, Any] = {}
-            ttf = False
-            try:
-                current = values_of(row)
-                proposed = {**current, **proposed}
-                legacy_trade = marker_of(row) in event["legacy"] and event["values"]["type"] != "DIVIDEND"
-                legacy_dividend = (marker_of(row) in event["legacy"] and event["values"]["type"] == "DIVIDEND"
-                                   and (event["legacy safe"] or (event_id, row["id"]) in migration_pairs))
-                source = event["values"]
-                manual = reason.startswith("manual ")
-                manual_coupon = reason == "manual coupon hypothesis"
-                asset = profile(row)
-                if (row.get("accountId") != event["destination account"]
-                        or row.get("type") != source["type"] or (effective_currency(row) != "EUR" and not manual_coupon)
-                        or asset.get("symbol") != source["symbol"] or asset.get("dataSource") != "YAHOO"
-                        or (asset.get("isin") and event["isin"] and asset["isin"] != event["isin"])
-                        or (source["type"] != "DIVIDEND" and numeric(current["quantity"]) != numeric(source["quantity"]))):
-                    raise RuntimeError("owned_activity_conflict" if reason == "exact reference"
-                                       else "Immutable activity fields or ISIN conflict")
-                if instant(current["date"]) > datetime.now(UTC):
-                    raise RuntimeError("Future destination activity")
-                if (not manual and reason != "exact reference" and not legacy_trade and not legacy_dividend
-                        and all(numeric(current[key]) == numeric(proposed[key]) for key in NUMBERS)):
-                    # Approved BD duplicate contract, reusing sync._manual_exact:
-                    # unchanged legacy values need no authority to replace a hash.
-                    satisfied.add(event_id)
-                    continue
-                proposed["comment"] = current["comment"] if manual else replacement_comment(row, event)
-                if reason == "manual fee hypothesis":
-                    proposed = {**current, "fee": source["fee"]}
-                _, date_context = reconciliation_rules.date_eligible(
-                    "permissive", source["date"], current["date"], source["type"], timezone, local_source=True)
-                if manual and date_context.get("calendar distance") == "0":
-                    proposed["date"] = current["date"]
-                diagnostics = {field: {"current": current[field], "source": proposed[field]}
-                               for field in changed_fields(current, proposed)}
-                if legacy_trade or legacy_dividend:
-                    proposed = {**current, "comment": proposed["comment"]}
-                reference = marker_of(row)
-                if reference and reference.startswith(("BD#v1#", "BD#v2#")) and reference not in event["legacy"]:
-                    raise RuntimeError("Missing reproducible legacy identity inputs")
-                changes = changed_fields(current, proposed)
-                # Dedicated TTF authority changes only fee, even on unowned BUYs.
-                ttf = (not legacy_trade and not legacy_dividend
-                       and source["type"] == "BUY" and event.get("brokerage") is not None
-                       and numeric(source["fee"]) > numeric(event["brokerage"])
-                       and numeric(current["fee"]) == numeric(event["brokerage"])
-                       and instant(current["date"]) == instant(source["date"])
-                       and numeric(current["quantity"]) == numeric(source["quantity"])
-                       and numeric(current["unitPrice"]) == numeric(source["unitPrice"]))
-                if ttf:
-                    proposed = {**current, "fee": source["fee"]}
-                    changes = ["fee"]
-                payload = update_payload(row, proposed)
-                expected_row(row, payload)
-                if row.get("accountId") != event["destination account"]:
-                    raise RuntimeError("Conflicting destination account ownership")
-                if len(occupied) > 1 and not (legacy_dividend and (event_id, row["id"]) in migration_pairs
-                                             and not any(item[2] == event_id for item in occupied)):
-                    raise RuntimeError("Reference occupancy conflict")
-                if legacy_trade and sum(other["destination account"] == event["destination account"]
-                                        and marker_of(row) in other["legacy"] for other in events.values()) != 1:
-                    raise RuntimeError("Conflicting current source claims to legacy activity")
-                if marker_of(row) in event["legacy"] and not legacy_trade and not legacy_dividend:
-                    raise RuntimeError("legacy aggregate cannot identify one action")
-                changes = changed_fields(current, proposed)
-                if manual and not mutually_unique((event_id, row["id"]), manual_pairs):
-                    raise RuntimeError("Competing manual source or destination candidates")
-                if not changes and (marker_of(row) == event_id or manual):
-                    satisfied.add(event_id)
-                    if manual_coupon:
-                        manual_conforming.add(event_id)
-                    continue
-            except (RuntimeError, ValueError, OverflowError, UnicodeError) as exc:
-                if str(exc) == "owned_activity_conflict":
-                    raise
-                actionable, status = False, str(exc)
-                changes = sorted(REPLACED) if not current else changes
-            binding = fingerprint([event, current, occupied])
-            item = {"key": key, "source account": event["source account"], "source event": event_id,
-                    "destination account": event["destination account"], "activity id": row["id"],
-                    "match reason": reason, "current values": current, "proposed values": proposed,
-                    "changed fields": changes, "status": status, "approve": None,
-                    "actionable": actionable, "binding": binding, "review revision": uuid4().hex,
-                    "source evidence": plain({**event, "payload": wire_values(event["payload"])}),
-                    "diagnostic differences": diagnostics,
-                    "date context": "Full instants; proximity uses local calendar dates"}
-            item.update(section="reference_updates" if changes == ["comment"] else "activity_corrections",
-                        **{"evidence level": ("blocked" if not actionable else
-                                             "exact" if reason == "exact reference" else "probable"),
-                           "execution path": "normal run"})
-            old = previous.get(key)
-            if old:
-                ignored = {"approve", "status", "review revision", *AUTOMATIC_FIELDS, *EVIDENCE_FIELDS, *REJECTION_FIELDS, *QUEUE_FIELDS}
-                comparison = {k: v for k, v in old.items() if k not in ignored}
-                if comparison == {k: v for k, v in item.items() if k not in ignored}:
-                    item["approve"] = old["approve"] if actionable else None
-                    item["review revision"] = old["review revision"]
-                else:
-                    item["status"] = "changed evidence; approval cleared" if actionable else status
-            auto = automatic.get((event_id, row["id"]))
-            try:
-                numbers = reconciliation_rules.numeric_evidence(event, current)
-            except (RuntimeError, KeyError, ArithmeticError, ValueError):
-                numbers = {"cause": "Missing or unsupported exact financial evidence"}
-            item.update({"automatic eligible": bool(auto and actionable and not reason.startswith("manual ")), "profile": reconciliation, "ttf eligible": bool(ttf and actionable),
-                         "numeric evidence": numbers,
-                         "profile date context": auto["profile date context"] if auto else {}})
-            association = association_binding(event, current, occupied, marker_of(row)) if current else None
-            item.update({"rejection binding": association, "rejected": False,
-                         "rejection cooldown": int(bool(old and old.get("approve") == "yes"
-                                                        and item["approve"] is None)),
-                         "recognized claim": marker_of(row) == event_id or marker_of(row) in event["legacy"]})
-            if old and (old.get("approve") == "reject" or (old.get("rejected") and old.get("approve") is None)):
-                if association and association == old.get("rejection binding") and activity_is_active(row):
-                    item.update({"approve": "reject", "rejected": True, "automatic eligible": False,
-                                 "status": "rejected association"})
-                else:
-                    item.update({"approve": None, "rejection cooldown": 1, "automatic eligible": False,
-                                 "status": "association changed; rejection cleared"})
-            elif old and old.get("rejection cooldown"):
-                # This blank candidate was published during the prior cycle.
-                item["rejection cooldown"] = 0
-            result[key] = item
+            replacement = _proposal_changes(row, event_id, event, reason, occupied, events,
+                                            migration_pairs, manual_pairs, timezone)
+            if replacement is None:
+                satisfied.add(event_id)
+                if reason == "manual coupon hypothesis":
+                    manual_conforming.add(event_id)
+                continue
+            result[key] = _build_proposal(key, row, event_id, event, reason, occupied, previous,
+                                          replacement, automatic, reconciliation)
+    return result, satisfied, manual_conforming
+
+
+def _retain_previous_proposals(result: dict[str, Any], previous: dict[str, Any],
+                               events: dict[str, dict[str, Any]], by_id: dict[str, dict[str, Any]],
+                               satisfied: set[str]) -> None:
     # Keep missing targets and unavailable sources; reassignment needs positive evidence.
     for key, old in previous.items():
         event_id = old["source event"]
@@ -960,7 +996,11 @@ def refresh_proposals(previous: dict[str, Any], events: dict[str, dict[str, Any]
         elif old.get("rejected"):
             result[key] = {**old, "status": "association changed; rejection cleared", "rejected": False,
                            "approve": None, "actionable": False, "automatic eligible": False}
-    result = {key: item for key, item in result.items() if item["source event"] not in satisfied}
+
+
+def _set_proposal_eligibility(result: dict[str, Any], previous: dict[str, Any],
+                              events: dict[str, dict[str, Any]], rows: list[dict[str, Any]],
+                              reconciliation: str, timezone: str) -> None:
     rejected = {(item["source event"], item["activity id"]) for item in result.values() if item.get("rejected")}
     automatic = automatic_pairs(events, rows, reconciliation, timezone, rejected)
     eligible_at = datetime.now(UTC).isoformat()
@@ -974,8 +1014,23 @@ def refresh_proposals(previous: dict[str, Any], events: dict[str, dict[str, Any]
         retained = old.get("first eligible") if old and old["review revision"] == item["review revision"] else None
         eligible = item.get("automatic eligible") or (item["approve"] == "yes" and item["actionable"])
         item["first eligible"] = retained or (eligible_at if eligible else None)
-    return result, {item["source event"] for item in result.values() if proposal_holds(item)} | manual_conforming
 
+
+def refresh_proposals(previous: dict[str, Any], events: dict[str, dict[str, Any]],
+                      rows: list[dict[str, Any]], accounts: dict[str, str],
+                      journal_bindings: set[tuple[str, str, str]] | None = None,
+                      *, reconciliation: str = "off", timezone: str = "UTC"
+                      ) -> tuple[dict[str, Any], set[str]]:
+    """Rebuild evidence; file fields never become replacement input."""
+    by_id = {row["id"]: row for row in rows}
+    if len(by_id) != len(rows):
+        raise RuntimeError("Duplicate destination activity IDs")
+    _validate_proposal_bindings(previous, accounts, journal_bindings)
+    result, satisfied, manual_conforming = _discover_proposals(previous, events, rows, reconciliation, timezone)
+    _retain_previous_proposals(result, previous, events, by_id, satisfied)
+    result = {key: item for key, item in result.items() if item["source event"] not in satisfied}
+    _set_proposal_eligibility(result, previous, events, rows, reconciliation, timezone)
+    return result, {item["source event"] for item in result.values() if proposal_holds(item)} | manual_conforming
 
 
 def approved_proposals(proposals: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1143,56 +1198,61 @@ def validate_journal(state: ReviewState, config: dict[str, Any]) -> None:
             raise RuntimeError("Invalid or unbound review journal")
 
 
-def _process_review(state: ReviewState, config: dict[str, Any], events: dict[str, dict[str, Any]],
-                   accounts: dict[str, str]) -> tuple[set[str], set[str]]:
-    """Recover, refresh and dispatch sequentially before any ordinary writes."""
-    assert_unchanged(state)
-    validate_journal(state, config)
-    original = state["document"]["proposals"]
-    from ghostfolio_boursedirect_sync.outcome import RECONCILIATION_COUNTS
+@dataclass(frozen=True)
+class _ReviewRun:
+    state: ReviewState
+    config: dict[str, Any] = dataclass_field(repr=False)
+    events: dict[str, dict[str, Any]]
+    accounts: dict[str, str]
+    simulated: bool
+    rebuilt_cooling: bool
+    journal_bindings: set[tuple[str, str, str]]
+    cooling: set[str]
+    counts: dict[str, int]
+    corrected_targets: set[str]
+    consistent: dict[str, Any]
 
-    simulated = bool(config["dry_run"])
-    rebuilt_cooling = state["evidence"]["rebuild cooldown"] > 1
-    if not simulated and state["evidence"]["rebuild cooldown"]:
-        state["evidence"]["rebuild cooldown"] -= 1
-    cooling: set[str] = set()
-    counts = dict.fromkeys(RECONCILIATION_COUNTS, 0)
-    corrected_targets: set[str] = set()
-    consistent: dict[str, Any] = {}
 
-    def completed(entry: dict[str, Any]) -> None:
-        counts["manually corrected" if entry.get("authority", "manual") == "manual" else "automatically corrected"] += 1
-        corrected_targets.add(entry["activity id"])
-        counts["corrected targets"] = len(corrected_targets)
-        if changed_fields(entry["before"], entry["after"]) == ["comment"]:
-            counts["reference migrations"] += 1
+@dataclass(frozen=True)
+class _ReviewRecovery:
+    unresolved: set[str]
+    unresolved_events: set[str]
+    recovered_events: set[str]
 
-    def publish(proposals: dict[str, Any]) -> None:
-        publish_review(state, {"version": 1, "proposals": proposals, "consistent": consistent,
-            "groups": reconciliation_rules.group_diagnosis(events, proposals),
-            "summary": {"profile": config.get("activity_reconciliation", "off"),
-                        "simulation": simulated, "outcomes": dict(counts),
-                        "queue estimate": "Current eligible inventory; later runs revalidate; no completion promise"}})
-    # Journal-owned historical proposals may outlive a configured account.
-    # This does not permit dispatch without a fresh source and matching target.
-    journal_bindings = {(entry["source event"], entry["destination account"], entry["activity id"])
-                        for entry in state["journal"]["entries"].values()}
 
-    def refresh(previous: dict[str, Any], current_rows: list[dict[str, Any]]) -> tuple[dict[str, Any], set[str]]:
-        fresh, current_held = refresh_proposals(previous, events, current_rows, accounts, journal_bindings,
-            reconciliation=config.get("activity_reconciliation", "off"), timezone=config["timezone"] or "UTC")
-        cooling.update(key for key, item in fresh.items() if item.get("rejection cooldown"))
-        for key, item in fresh.items():
-            if key in cooling:
-                item["rejection cooldown"] = 1
-            if key in cooling or rebuilt_cooling:
-                item["automatic eligible"] = False
-        return fresh, current_held
+def _count_completed(run: _ReviewRun, entry: dict[str, Any]) -> None:
+    counts, corrected_targets = run.counts, run.corrected_targets
+    counts["manually corrected" if entry.get("authority", "manual") == "manual" else "automatically corrected"] += 1
+    corrected_targets.add(entry["activity id"])
+    counts["corrected targets"] = len(corrected_targets)
+    if changed_fields(entry["before"], entry["after"]) == ["comment"]:
+        counts["reference migrations"] += 1
 
-    rows = snapshot_rows(config)
-    # Validate every file binding before any journal completion or correction.
-    refreshed, held = refresh(original, rows)
-    blocked: set[str] = set()
+
+def _publish_proposals(run: _ReviewRun, proposals: dict[str, Any]) -> None:
+    publish_review(run.state, {"version": 1, "proposals": proposals, "consistent": run.consistent,
+        "groups": reconciliation_rules.group_diagnosis(run.events, proposals),
+        "summary": {"profile": run.config.get("activity_reconciliation", "off"),
+                    "simulation": run.simulated, "outcomes": dict(run.counts),
+                    "queue estimate": "Current eligible inventory; later runs revalidate; no completion promise"}})
+
+
+def _refresh_review(run: _ReviewRun, previous: dict[str, Any],
+                    current_rows: list[dict[str, Any]]) -> tuple[dict[str, Any], set[str]]:
+    config, cooling = run.config, run.cooling
+    fresh, current_held = refresh_proposals(previous, run.events, current_rows, run.accounts, run.journal_bindings,
+        reconciliation=config.get("activity_reconciliation", "off"), timezone=config["timezone"] or "UTC")
+    cooling.update(key for key, item in fresh.items() if item.get("rejection cooldown"))
+    for key, item in fresh.items():
+        if key in cooling:
+            item["rejection cooldown"] = 1
+        if key in cooling or run.rebuilt_cooling:
+            item["automatic eligible"] = False
+    return fresh, current_held
+
+
+def _recover_pending_corrections(run: _ReviewRun) -> _ReviewRecovery:
+    state, config = run.state, run.config
     unresolved: set[str] = set()
     unresolved_events: set[str] = set()
     recovered_events: set[str] = set()
@@ -1200,28 +1260,35 @@ def _process_review(state: ReviewState, config: dict[str, Any], events: dict[str
         if entry["status"] == "confirmed":
             # A confirmed journal never overrides current source/target evidence.
             continue
-        if entry["destination account"] not in accounts.values():
+        if entry["destination account"] not in run.accounts.values():
             unresolved.add(entry["destination account"])
             unresolved_events.add(entry["source event"])
             log.error("Pending review activity %s has no configured destination account %s; writes blocked",
                       entry["activity id"], entry["destination account"])
             continue
         matched, _ = recovery_read(config, entry)
-        if matched and not simulated:
+        if matched and not run.simulated:
             entry["status"] = "confirmed"
             entry["verified result"] = entry["after"]
             publish_journal(state)
             recovered_events.add(entry["source event"])
-            completed(entry)
+            _count_completed(run, entry)
         else:
             unresolved.add(entry["destination account"])
             unresolved_events.add(entry["source event"])
-    blocked |= unresolved
+    return _ReviewRecovery(unresolved, unresolved_events, recovered_events)
+
+
+def _prepare_review_queue(run: _ReviewRun, recovery: _ReviewRecovery, original: dict[str, Any],
+                          rows: list[dict[str, Any]]) -> tuple[dict[str, Any], set[str], list[dict[str, Any]]]:
+    state, config, events = run.state, run.config, run.events
+    consistent, counts = run.consistent, run.counts
+    unresolved_events, recovered_events = recovery.unresolved_events, recovery.recovered_events
     consumed = {(state["evidence"]["aliases"].get(entry["proposal key"], entry["proposal key"]), entry["review revision"])
                 for entry in state["journal"]["entries"].values() if entry["status"] == "confirmed"}
     remaining_previous = {key: item for key, item in original.items()
                           if (key, item["review revision"]) not in consumed}
-    refreshed, held = refresh(remaining_previous, snapshot_rows(config))
+    refreshed, held = _refresh_review(run, remaining_previous, snapshot_rows(config))
     for event_id, event in events.items():
         if event_id in unresolved_events | recovered_events or any(item["source event"] == event_id for item in refreshed.values()):
             continue
@@ -1238,12 +1305,61 @@ def _process_review(state: ReviewState, config: dict[str, Any], events: dict[str
     for position, item in enumerate(sorted(approved, key=lambda item: (item.get("first eligible") or "", item["key"])), 1):
         item["queue position"] = position
         item["remaining eligible runs"] = 1
-    publish(refreshed)
+    _publish_proposals(run, refreshed)
+    return refreshed, held, approved
+
+
+def _send_correction(run: _ReviewRun, item: dict[str, Any], current: dict[str, Any],
+                     row: dict[str, Any], payload: dict[str, Any], after: dict[str, Any],
+                     request_key: str) -> bool:
+    state, config = run.state, run.config
+    account = item["destination account"]
+    source_check = config.get("_source_check")
+    if source_check is not None:
+        source_check()
+    entry = {"review revision": current["review revision"], "proposal key": item["key"], "source event": item["source event"], "destination account": account,
+             "activity id": row["id"], "host": config["ghost_host"], "binding": current["binding"],
+             "before": values_of(row), "after": after, "request": plain(wire_values(payload)),
+             "status": "pending", "verified result": None,
+             "authority": proposal_authority(current),
+             "eligibility": {"policy version": reconciliation_rules.POLICY_VERSION,
+                             "timezone": config["timezone"],
+                             "dates": current.get("profile date context", {}),
+                             "numeric evidence": current.get("numeric evidence", {})}}
+    state["journal"]["version"] = 2
+    state["journal"]["entries"][request_key] = entry
+    publish_journal(state)
+    assert_unchanged(state)
+    access_error = None
+    try:
+        ghostfolio.update_reviewed_activity(config["_settings"], config["_token"], payload)
+    except ghostfolio.GhostfolioAccessError as exc:
+        access_error = exc
+    except RuntimeError:
+        # A rejected status is still not proof that the destination is unchanged.
+        log.error("Review request for account %s activity %s needs readback", account, row["id"])
+    matched, _ = recovery_read(config, entry)
+    if not matched:
+        if access_error is not None:
+            raise access_error
+        return False
+    entry["status"] = "confirmed"
+    entry["verified result"] = after
+    publish_journal(state)
+    _count_completed(run, entry)
+    return True
+
+
+def _dispatch_corrections(run: _ReviewRun, recovery: _ReviewRecovery, blocked: set[str],
+                          refreshed: dict[str, Any], held: set[str], approved: list[dict[str, Any]]
+                          ) -> tuple[dict[str, Any], set[str], set[str]]:
+    state, config, events = run.state, run.config, run.events
+    simulated, counts = run.simulated, run.counts
     executed = 0
     previews: set[str] = set()
     for item in sorted(approved, key=lambda item: (item.get("first eligible") or "", item["key"])):
         account = item["destination account"]
-        if (unresolved or any(entry["status"] != "confirmed" for entry in state["journal"]["entries"].values())
+        if (recovery.unresolved or any(entry["status"] != "confirmed" for entry in state["journal"]["entries"].values())
                 or account in blocked or item["source event"] not in events or not item["actionable"]
                 or item["key"] not in refreshed or item.get("execution path") != "normal run"):
             continue
@@ -1254,12 +1370,12 @@ def _process_review(state: ReviewState, config: dict[str, Any], events: dict[str
             log.info("DRY RUN would correct activity %s; authority=%s; fields=%s", item["activity id"],
                      proposal_authority(item), item["changed fields"])
             continue
-        if executed or recovered_events or any(
+        if executed or recovery.recovered_events or any(
                 entry["status"] == "confirmed" for entry in state["journal"]["entries"].values()):
             time.sleep(CORRECTION_DELAY_SECONDS)
         assert_unchanged(state)
         fresh_rows = snapshot_rows(config)
-        fresh, held = refresh(refreshed, fresh_rows)
+        fresh, held = _refresh_review(run, refreshed, fresh_rows)
         current = fresh.get(item["key"])
         fresh_selection = selected_proposals(fresh)
         authorized = current is not None and any(candidate["key"] == item["key"] for candidate in fresh_selection)
@@ -1282,47 +1398,23 @@ def _process_review(state: ReviewState, config: dict[str, Any], events: dict[str
         if existing is not None and existing["status"] != "confirmed":
             blocked.add(account)
             continue
-        source_check = config.get("_source_check")
-        if source_check is not None:
-            source_check()
-        entry = {"review revision": current["review revision"], "proposal key": item["key"], "source event": item["source event"], "destination account": account,
-                 "activity id": row["id"], "host": config["ghost_host"], "binding": current["binding"],
-                 "before": values_of(row), "after": after, "request": plain(wire_values(payload)),
-                 "status": "pending", "verified result": None,
-                 "authority": proposal_authority(current),
-                 "eligibility": {"policy version": reconciliation_rules.POLICY_VERSION,
-                                 "timezone": config["timezone"],
-                                 "dates": current.get("profile date context", {}),
-                                 "numeric evidence": current.get("numeric evidence", {})}}
-        state["journal"]["version"] = 2
-        state["journal"]["entries"][request_key] = entry
-        publish_journal(state)
-        assert_unchanged(state)
-        access_error = None
-        try:
-            ghostfolio.update_reviewed_activity(config["_settings"], config["_token"], payload)
-        except ghostfolio.GhostfolioAccessError as exc:
-            access_error = exc
-        except RuntimeError:
-            # A rejected status is still not proof that the destination is unchanged.
-            log.error("Review request for account %s activity %s needs readback", account, row["id"])
+        matched = _send_correction(run, item, current, row, payload, after, request_key)
         executed += 1
-        matched, _ = recovery_read(config, entry)
         if not matched:
-            if access_error is not None:
-                raise access_error
             blocked.add(account)
             break
-        entry["status"] = "confirmed"
-        entry["verified result"] = after
-        publish_journal(state)
-        completed(entry)
         refreshed = {key: candidate for key, candidate in refreshed.items()
                      if candidate["source event"] != item["source event"]}
-        publish(refreshed)
+        _publish_proposals(run, refreshed)
     # Rediscover new context and release reassigned alternatives after confirmed PUTs.
     if not simulated and executed:
-        refreshed, held = refresh(refreshed, snapshot_rows(config))
+        refreshed, held = _refresh_review(run, refreshed, snapshot_rows(config))
+    return refreshed, held, previews
+
+
+def _finish_review(run: _ReviewRun, refreshed: dict[str, Any], held: set[str], blocked: set[str],
+                   unresolved_events: set[str], previews: set[str]) -> set[str]:
+    state, config, counts = run.state, run.config, run.counts
     deferred = selected_proposals(refreshed)
     counts["automatic work deferred"] = len({item["source event"] for item in deferred
         if item["destination account"] not in blocked and item["key"] not in previews})
@@ -1338,7 +1430,7 @@ def _process_review(state: ReviewState, config: dict[str, Any], events: dict[str
         item["remaining eligible runs"] = 1
         if item["destination account"] not in blocked and item["key"] not in previews:
             item["status"] = "automatic work deferred"
-    publish(refreshed)
+    _publish_proposals(run, refreshed)
     outcome = config.get("_outcome")
     if outcome is not None:
         outcome["reconciliation"] = dict(counts)
@@ -1346,8 +1438,35 @@ def _process_review(state: ReviewState, config: dict[str, Any], events: dict[str
     pending = {entry["source event"] for entry in state["journal"]["entries"].values()
                if entry["status"] != "confirmed"}
     report_review_outcome(state, config, refreshed, held, pending)
-    return blocked, held
+    return held
 
+
+def _process_review(state: ReviewState, config: dict[str, Any], events: dict[str, dict[str, Any]],
+                   accounts: dict[str, str]) -> tuple[set[str], set[str]]:
+    """Recover, refresh and dispatch sequentially before any ordinary writes."""
+    assert_unchanged(state)
+    validate_journal(state, config)
+    original = state["document"]["proposals"]
+    from ghostfolio_boursedirect_sync.outcome import RECONCILIATION_COUNTS
+
+    simulated = bool(config["dry_run"])
+    rebuilt_cooling = state["evidence"]["rebuild cooldown"] > 1
+    if not simulated and state["evidence"]["rebuild cooldown"]:
+        state["evidence"]["rebuild cooldown"] -= 1
+    # Journal-owned historical proposals may outlive a configured account.
+    # This does not permit dispatch without a fresh source and matching target.
+    journal_bindings = {(entry["source event"], entry["destination account"], entry["activity id"])
+                        for entry in state["journal"]["entries"].values()}
+    run = _ReviewRun(state, config, events, accounts, simulated, rebuilt_cooling, journal_bindings,
+                     set(), dict.fromkeys(RECONCILIATION_COUNTS, 0), set(), {})
+    rows = snapshot_rows(config)
+    # Validate every file binding before any journal completion or correction.
+    _refresh_review(run, original, rows)
+    recovery = _recover_pending_corrections(run)
+    blocked = set(recovery.unresolved)
+    refreshed, held, approved = _prepare_review_queue(run, recovery, original, rows)
+    refreshed, held, previews = _dispatch_corrections(run, recovery, blocked, refreshed, held, approved)
+    return blocked, _finish_review(run, refreshed, held, blocked, recovery.unresolved_events, previews)
 
 
 def proposal_authority(item: dict[str, Any]) -> str:
