@@ -177,6 +177,8 @@ Resolve ISIN through `MAPPING_FILE.symbol_mapping`, then unique EUR lookup. Othe
 
 Duplicate: identical account/identity/date/type/security/currency/quantity/price/fee. Compare identity first lines; preserve notes. Moved/conflicting identities SHALL give `owned_activity_conflict`, except eligible corrections. Both modes match unchanged legacy/unowned trades by side/security(or ISIN)/quantity/price within two days: maximize one-to-one matches, minimize distance. Dividends match security/net within three days. Other nearby values give `possible_duplicate`. Never import review-held events. Malformed/unsupported reserved identities: `invalid_identity`, stop writes; read valid v1/v2 without migration ownership. Unproved optional migrations never make unchanged duplicates required actions. A newly recognized operation row SHALL NOT change identities of rows already created from that notice. Stale identity guard: a new candidate exactly equal (account/type/security/date/quantity/price/fee) to an active `BD#v3#` activity whose identity no current row produces SHALL give `possible_duplicate`, no write for it, exit 1, both modes; never edit or delete. Same execution: operator adds nothing until a release keeps its identity. Proved second execution: record it manually; manual matching consumes it.
 
+After an exact manual match for a repeated identical execution, the connector SHALL count the remaining rows as duplicates only when each has one distinct exact stale match and the counts agree.
+
 #### Scenario: Re-identified row
 - **WHEN** an imported notice gains a row and its rows get new identities
 - **THEN** matching rows give `possible_duplicate`, the new row imports, exit 1

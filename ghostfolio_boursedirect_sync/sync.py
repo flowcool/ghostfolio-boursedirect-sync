@@ -156,6 +156,13 @@ def _same_security(candidate: Activity, existing: ExistingActivity) -> bool:
     )
 
 
+def _same_guard_shape(candidate: Activity, row: ExistingActivity, instant: datetime) -> bool:
+    return (row.account_id == candidate.account_id and row.type == candidate.type
+            and _same_security(candidate, row) and row.date == instant
+            and row.quantity == candidate.quantity and row.unit_price == candidate.unit_price
+            and row.fee == candidate.fee)
+
+
 def _manual_rows(
     candidate: Activity, existing: ActivityIndex, consumed: set[str],
 ) -> list[tuple[int, ExistingActivity]]:
@@ -355,20 +362,31 @@ def select_account_activities(
     # The identity index contains only connector-owned v3 rows.
     stale_rows = [row for marker, rows in existing.identities.items() if marker not in current_markers
                   for row in rows if row.active]
+    shapes = [replace(candidate, comment="", brokerage=None) for candidate in pending]
+    dates = {shape: activity_instant(shape.date) for shape in dict.fromkeys(shapes)}
+    stale_matches = {shape: [row for row in stale_rows if _same_guard_shape(shape, row, instant)]
+                     for shape, instant in dates.items()}
+    stale_claims = Counter(row.id for rows in stale_matches.values() for row in rows)
+    unmatched = Counter(shape for i, shape in enumerate(shapes) if i not in assigned)
+    manual_shapes = {shapes[i] for i, row_id in assigned.items()
+                     if any(row.id == row_id and _same_guard_shape(shapes[i], row, dates[shapes[i]])
+                            for _, row in matches[i])}
+    # A manual record resolves a repeated execution only when distinct ledger rows cover the group.
+    reconciled = {shape for shape in manual_shapes
+                  if stale_matches[shape] and len(stale_matches[shape]) == unmatched[shape]
+                  and all(stale_claims[row.id] == 1 and row.currency == shape.currency
+                          for row in stale_matches[shape])}
     selected = []
     consumed = set(assigned.values())
     for i, candidate in enumerate(pending):
         if i in assigned:
             continue
-        candidate_date = activity_instant(candidate.date)
-        if any(row.id not in consumed for _, row in matches[i]) or any(
-            row.account_id == candidate.account_id and row.type == candidate.type
-            and _same_security(candidate, row) and row.date == candidate_date
-            and row.quantity == candidate.quantity and row.unit_price == candidate.unit_price
-            and row.fee == candidate.fee
-            for row in stale_rows
-        ):
+        shape = shapes[i]
+        if (any(row.id not in consumed for _, row in matches[i])
+                or (stale_matches[shape] and shape not in reconciled)):
             errors.append("possible_duplicate")
+        elif shape in reconciled:
+            duplicates += 1
         else:
             selected.append(candidate)
     # IBKR sync.py:580,960 checks net holdings after duplicates are removed.
