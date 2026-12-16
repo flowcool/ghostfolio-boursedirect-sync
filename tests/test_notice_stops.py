@@ -395,6 +395,74 @@ def test_reidentified_guard_leaves_a_manual_match_as_a_duplicate(monkeypatch, ca
     assert "possible_duplicate" not in caplog.text
 
 
+def test_reidentified_guard_holds_both_rows_with_two_stale_markers(monkeypatch, caplog):
+    original, expanded = reidentified_notice_texts()
+    coupon = original[original.index("   03/12/2026"):]
+    imported = []
+    code, _, written = run_notices(monkeypatch, {1: expanded + coupon}, dry_run=False, ledger=imported)
+    assert code == 0 and len(written) == 3
+    ledger = [row for row in imported if row["symbol"] == "EXAMPLE.PA"]
+    assert len(ledger) == 2
+
+    caplog.clear()
+    code, _, written = run_notices(monkeypatch, {1: original + coupon}, dry_run=False, ledger=ledger)
+
+    assert code == 1 and written == []
+    assert caplog.messages.count("possible_duplicate") == 2
+
+
+def test_reidentified_guard_keeps_current_marker_and_holds_the_other_row(monkeypatch, caplog):
+    original, _ = reidentified_notice_texts()
+    repeated = original + original[original.index("   03/12/2026"):]
+    current = []
+    code, _, written = run_notices(monkeypatch, {1: repeated}, dry_run=False, ledger=current)
+    assert code == 0 and len(written) == 2
+    ledger = []
+    code, _, written = run_notices(monkeypatch, {1: original}, dry_run=False, ledger=ledger)
+    assert code == 0 and len(written) == 1
+    ledger.append({**current[0], "id": "current-coupon"})
+
+    caplog.clear()
+    caplog.set_level("INFO")
+    code, _, written = run_notices(monkeypatch, {1: repeated}, dry_run=False, ledger=ledger)
+
+    assert code == 1 and written == []
+    assert "Summary: simulated=0 duplicates=1" in caplog.text
+    assert caplog.messages.count("possible_duplicate") == 1
+
+
+@pytest.mark.parametrize(("copies", "manual_date", "expected", "duplicates", "blocked"), [
+    (2, "2025-02-03T00:00:00+00:00", 0, 2, 0),
+    (3, "2025-02-03T00:00:00+00:00", 1, 1, 2),
+    (2, "2025-02-04T00:00:00+00:00", 1, 1, 1),
+], ids=["exact-coverage", "too-few-activities", "nearby-manual-date"])
+def test_reidentified_guard_reconciles_identical_rows_after_manual_record(
+    copies, manual_date, expected, duplicates, blocked, monkeypatch, caplog,
+):
+    original = (FIXTURES / "pdf_buy.txt").read_text()
+    buy = original[original.index("   03/02/2025"):]
+    repeated = original + buy * (copies - 1)
+    symbols = {"FR0000120271": "EXAMPLE.PA"}
+    ledger = []
+    code, _, written = run_notices(monkeypatch, {1: original}, dry_run=False, ledger=ledger, symbols=symbols)
+    assert code == 0 and len(written) == 1
+
+    caplog.clear()
+    code, _, written = run_notices(monkeypatch, {1: repeated}, dry_run=False, ledger=ledger, symbols=symbols)
+    assert code == 1 and written == []
+    assert caplog.messages.count("possible_duplicate") == copies
+
+    imported, = ledger
+    ledger.append({**imported, "id": "manual-buy", "comment": "manual buy", "date": manual_date})
+    caplog.clear()
+    caplog.set_level("INFO")
+    code, _, written = run_notices(monkeypatch, {1: repeated}, dry_run=False, ledger=ledger, symbols=symbols)
+
+    assert code == expected and written == [] and len(ledger) == 2
+    assert f"Summary: simulated=0 duplicates={duplicates}" in caplog.text
+    assert caplog.messages.count("possible_duplicate") == blocked
+
+
 def test_same_isin_division_blocks_coupon_even_when_its_document_is_read_last(monkeypatch, caplog):
     import logging
 
