@@ -262,17 +262,7 @@ def decode_compact(document: dict[str, Any], evidence: dict[str, Any] | None) ->
     return result
 
 
-def load_review(path: Path, inputs: Sequence[Path] = ()) -> dict[str, Any]:
-    """Read bound compact decisions without a write or lock side effect."""
-    state_path = Path(str(path) + ".state.yaml")
-    for target in (path, state_path):
-        safe_path(target, inputs)
-    raw = read_yaml(path.read_bytes())
-    evidence = read_yaml(state_path.read_bytes()) if state_path.exists() else None
-    return decode_review(raw, evidence)
-
-
-def open_review(filename: str, input_files: Sequence[str], *, rebuild: bool = False) -> ReviewState:
+def open_review(filename: str, input_files: Sequence[str]) -> ReviewState:
     path = Path(filename).absolute()
     journal_path = Path(str(path) + ".journal.yaml")
     state_path = Path(str(path) + ".state.yaml")
@@ -285,9 +275,9 @@ def open_review(filename: str, input_files: Sequence[str], *, rebuild: bool = Fa
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         original, journal_original = file_bytes(path), file_bytes(journal_path)
         state_original = file_bytes(state_path)
-        evidence: dict[str, Any] = read_yaml(state_original) if state_original is not None and not rebuild else {
+        evidence: dict[str, Any] = read_yaml(state_original) if state_original is not None else {
             "version": 1, "current": None, "previous": None, "aliases": {}, "rebuild cooldown": 0}
-        if state_original is not None and not rebuild and set(evidence) - {"journal sha256", "pending journal sha256"} != {
+        if state_original is not None and set(evidence) - {"journal sha256", "pending journal sha256"} != {
                 "version", "current", "previous", "aliases", "rebuild cooldown"}:
             raise RuntimeError("Invalid private review state")
         bound_journal = evidence.get("journal sha256")
@@ -296,17 +286,15 @@ def open_review(filename: str, input_files: Sequence[str], *, rebuild: bool = Fa
         if (bound_journal is not None or pending_journal is not None) and observed_journal not in (
                 bound_journal, pending_journal if pending_journal is not None else bound_journal):
             raise RuntimeError("Review journal missing or changed; retain recovery evidence")
-        if original is None and state_original is not None and not rebuild:
+        if original is None and state_original is not None:
             raise RuntimeError("Review view missing with existing private state")
-        document: dict[str, Any] = read_yaml(original) if original is not None and not rebuild else {"version": 1, "proposals": {}}
+        document: dict[str, Any] = read_yaml(original) if original is not None else {"version": 1, "proposals": {}}
         journal = (read_yaml(journal_original) if journal_original is not None
                    else {"version": 1, "entries": {}})
         document = decode_review(document, evidence)
         if journal.get("version") not in (1, 2):
             raise RuntimeError("Invalid review journal version")
         validate_document({**journal, "version": 1}, "entries")
-        if rebuild:
-            evidence["rebuild cooldown"] = 2
         for key in document["proposals"]:
             evidence["aliases"].setdefault(key, key)
         for item in document["proposals"].values():
@@ -713,8 +701,7 @@ def automatic_pairs(events: dict[str, dict[str, Any]], rows: list[dict[str, Any]
                         or row.get("type") != source["type"] or not activity_is_active(row)
                         or asset.get("dataSource") != "YAHOO"
                         or asset.get("symbol") != source["symbol"]
-                        or reconciliation_rules.denomination(effective_currency(row))[0]
-                           != reconciliation_rules.denomination(source["currency"])[0]
+                        or effective_currency(row) != source["currency"]
                         or (asset.get("isin") and event["isin"] and asset["isin"] != event["isin"])
                         or (reference and reference.startswith("BD#v3#") and reference != event_id)):
                     continue
@@ -771,8 +758,7 @@ def proposal_holds(item: dict[str, Any]) -> bool:
 def refresh_proposals(previous: dict[str, Any], events: dict[str, dict[str, Any]],
                       rows: list[dict[str, Any]], accounts: dict[str, str],
                       journal_bindings: set[tuple[str, str, str]] | None = None,
-                      *, reconciliation: str = "off", timezone: str = "UTC",
-                      held_events: set[str] | None = None
+                      *, reconciliation: str = "off", timezone: str = "UTC"
                       ) -> tuple[dict[str, Any], set[str]]:
     """Rebuild evidence; file fields never become replacement input."""
     by_id = {row["id"]: row for row in rows}
@@ -888,8 +874,6 @@ def refresh_proposals(previous: dict[str, Any], events: dict[str, dict[str, Any]
                 if manual and not mutually_unique((event_id, row["id"]), manual_pairs):
                     raise RuntimeError("Competing manual source or destination candidates")
                 if not changes and (marker_of(row) == event_id or manual):
-                    if event_id in (held_events or set()):
-                        raise RuntimeError("Relevant corporate-action evidence holds this activity")
                     satisfied.add(event_id)
                     if manual_coupon:
                         manual_conforming.add(event_id)
@@ -994,8 +978,7 @@ def refresh_proposals(previous: dict[str, Any], events: dict[str, dict[str, Any]
 
 
 
-def approved_proposals(proposals: dict[str, Any]) -> tuple[list[dict[str, Any]], set[str]]:
-    blocked: set[str] = set()
+def approved_proposals(proposals: dict[str, Any]) -> list[dict[str, Any]]:
     approved = []
     for item in proposals.values():
         choice = item["approve"]
@@ -1008,11 +991,11 @@ def approved_proposals(proposals: dict[str, Any]) -> tuple[list[dict[str, Any]],
         else:
             log.warning("Review choice skipped for account %s activity %s; only literal yes approves",
                         item["destination account"], item["activity id"])
-    return approved, blocked
+    return approved
 
 
-def selected_proposals(proposals: dict[str, Any]) -> tuple[list[dict[str, Any]], set[str]]:
-    manual, blocked = approved_proposals(proposals)
+def selected_proposals(proposals: dict[str, Any]) -> list[dict[str, Any]]:
+    manual = approved_proposals(proposals)
     selected = manual + [item for item in proposals.values() if item.get("automatic eligible")
                           and item["approve"] is None and item["actionable"]
                           and item.get("execution path") == "normal run"]
@@ -1029,7 +1012,7 @@ def selected_proposals(proposals: dict[str, Any]) -> tuple[list[dict[str, Any]],
             unique.append(item)
     # Association ambiguity holds related events. Only uncertain requests hold
     # every financial write in the account.
-    return unique, blocked
+    return unique
 
 
 def expected_row(row: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
@@ -1073,7 +1056,7 @@ def row_matches(row: dict[str, Any], evidence: dict[str, Any]) -> bool:
 
 # IBKR 23cb762 activity-correction-review: qualified uncapped sequential budget.
 # Exact candidate acceptance must qualify this delay in both native BD labs.
-QUALIFIED_EXECUTION: tuple[str, int | None, float] | None = ("bd-sequential-v1", None, 150.0)
+CORRECTION_DELAY_SECONDS = 150.0
 RECOVERY_WAITS = (0, 2, 5, 10)
 
 
@@ -1196,10 +1179,8 @@ def _process_review(state: ReviewState, config: dict[str, Any], events: dict[str
                         for entry in state["journal"]["entries"].values()}
 
     def refresh(previous: dict[str, Any], current_rows: list[dict[str, Any]]) -> tuple[dict[str, Any], set[str]]:
-        source_held = config.get("_held_events", set())
         fresh, current_held = refresh_proposals(previous, events, current_rows, accounts, journal_bindings,
-            reconciliation=config.get("activity_reconciliation", "off"), timezone=config["timezone"] or "UTC",
-            held_events=source_held)
+            reconciliation=config.get("activity_reconciliation", "off"), timezone=config["timezone"] or "UTC")
         cooling.update(key for key, item in fresh.items() if item.get("rejection cooldown"))
         for key, item in fresh.items():
             if key in cooling:
@@ -1241,7 +1222,6 @@ def _process_review(state: ReviewState, config: dict[str, Any], events: dict[str
     remaining_previous = {key: item for key, item in original.items()
                           if (key, item["review revision"]) not in consumed}
     refreshed, held = refresh(remaining_previous, snapshot_rows(config))
-    apply_source_holds(config, refreshed)
     for event_id, event in events.items():
         if event_id in unresolved_events | recovered_events or any(item["source event"] == event_id for item in refreshed.values()):
             continue
@@ -1250,8 +1230,7 @@ def _process_review(state: ReviewState, config: dict[str, Any], events: dict[str
             consistent[event_id] = {"destination activity": matches[0]["id"], "security": event["values"]["symbol"],
                                     "type": event["values"]["type"], "status": "already consistent"}
     counts["already consistent"] = len(consistent)
-    approved, refreshed_blocked = selected_proposals(refreshed)
-    blocked |= refreshed_blocked
+    approved = selected_proposals(refreshed)
     # Simulation cannot consume a proposal whose pending request now appears applied.
     for key, old in original.items():
         if old["source event"] in unresolved_events:
@@ -1261,7 +1240,6 @@ def _process_review(state: ReviewState, config: dict[str, Any], events: dict[str
         item["remaining eligible runs"] = 1
     publish(refreshed)
     executed = 0
-    planned = 0
     previews: set[str] = set()
     for item in sorted(approved, key=lambda item: (item.get("first eligible") or "", item["key"])):
         account = item["destination account"]
@@ -1269,33 +1247,21 @@ def _process_review(state: ReviewState, config: dict[str, Any], events: dict[str
                 or account in blocked or item["source event"] not in events or not item["actionable"]
                 or item["key"] not in refreshed or item.get("execution path") != "normal run"):
             continue
-        qualification = QUALIFIED_EXECUTION
-        if qualification is None:
-            log.warning("Reviewed correction retained: exact-image execution budget not qualified")
-            continue
-        image, limit, delay = qualification
-        if not image or (limit is not None and (type(limit) is not int or limit < 1)) or not 0 <= delay < float("inf"):
-            raise RuntimeError("Invalid qualified correction execution budget")
-        if limit is not None and executed + planned >= limit:
-            continue
         if simulated:
-            planned += 1
             counts["would correct"] += 1
             previews.add(item["key"])
             item["status"] = "would correct"
             log.info("DRY RUN would correct activity %s; authority=%s; fields=%s", item["activity id"],
                      proposal_authority(item), item["changed fields"])
             continue
-        if delay and (executed or recovered_events or any(
-                entry["status"] == "confirmed" for entry in state["journal"]["entries"].values())):
-            time.sleep(delay)
+        if executed or recovered_events or any(
+                entry["status"] == "confirmed" for entry in state["journal"]["entries"].values()):
+            time.sleep(CORRECTION_DELAY_SECONDS)
         assert_unchanged(state)
         fresh_rows = snapshot_rows(config)
         fresh, held = refresh(refreshed, fresh_rows)
-        apply_source_holds(config, fresh)
         current = fresh.get(item["key"])
-        fresh_selection, fresh_conflicts = selected_proposals(fresh)
-        blocked |= fresh_conflicts
+        fresh_selection = selected_proposals(fresh)
         authorized = current is not None and any(candidate["key"] == item["key"] for candidate in fresh_selection)
         if not authorized or current is None or account in blocked or not current["actionable"]:
             log.error("Review evidence changed before dispatch; account %s blocked", account)
@@ -1357,9 +1323,7 @@ def _process_review(state: ReviewState, config: dict[str, Any], events: dict[str
     # Rediscover new context and release reassigned alternatives after confirmed PUTs.
     if not simulated and executed:
         refreshed, held = refresh(refreshed, snapshot_rows(config))
-    apply_source_holds(config, refreshed)
-    deferred, conflicts = selected_proposals(refreshed)
-    blocked |= conflicts
+    deferred = selected_proposals(refreshed)
     counts["automatic work deferred"] = len({item["source event"] for item in deferred
         if item["destination account"] not in blocked and item["key"] not in previews})
     counts["rejected association"] = sum(bool(item.get("rejected")) for item in refreshed.values())
@@ -1379,10 +1343,6 @@ def _process_review(state: ReviewState, config: dict[str, Any], events: dict[str
     if outcome is not None:
         outcome["reconciliation"] = dict(counts)
     held = {item["source event"] for item in refreshed.values() if proposal_holds(item)} | unresolved_events | held
-    config["_review_rejected"] = {}
-    for item in refreshed.values():
-        if item.get("rejected") and item["source event"] in events:
-            config["_review_rejected"].setdefault(item["source event"], set()).add(item["activity id"])
     pending = {entry["source event"] for entry in state["journal"]["entries"].values()
                if entry["status"] != "confirmed"}
     report_review_outcome(state, config, refreshed, held, pending)
@@ -1394,12 +1354,6 @@ def proposal_authority(item: dict[str, Any]) -> str:
     return "ttf" if item.get("ttf eligible") else "manual" if item["approve"] == "yes" else str(item["profile"])
 
 
-def apply_source_holds(config: dict[str, Any], proposals: dict[str, Any]) -> None:
-    for item in proposals.values():
-        if item["source event"] in config.get("_held_events", set()):
-            item.update(actionable=False, **{"automatic eligible": False, "status": "Source security hold"})
-
-
 def report_review_outcome(state: ReviewState, config: dict[str, Any], proposals: dict[str, Any],
                           held: set[str], uncertain: set[str]) -> None:
     codes = config["_codes"]
@@ -1408,7 +1362,7 @@ def report_review_outcome(state: ReviewState, config: dict[str, Any], proposals:
     for item in proposals.values():
         if item["source event"] in uncertain or not proposal_holds(item):
             continue
-        if not item["actionable"] or QUALIFIED_EXECUTION is None:
+        if not item["actionable"]:
             code = "review_evidence"
         elif item["approve"] == "yes" or item.get("automatic eligible"):
             continue
@@ -1422,14 +1376,13 @@ def report_review_outcome(state: ReviewState, config: dict[str, Any], proposals:
 
 def process_review(state: ReviewState, settings: Settings, token: str,
                    events: dict[str, dict[str, Any]], *, account_id: str | None = None,
-                   held_events: set[str] | None = None,
                    source_check: Callable[[], None] | None = None) -> ReviewResult:
     """One journalled path for manual, profile, migration and TTF corrections."""
     account = account_id or next((event["destination account"] for event in events.values()), "")
     context: dict[str, Any] = {"_settings": settings, "_token": token,
         "ghost_host": settings.ghost_host, "dry_run": settings.dry_run,
         "activity_reconciliation": settings.activity_reconciliation,
-        "timezone": settings.timezone, "_codes": set(), "_held_events": held_events or set(),
+        "timezone": settings.timezone, "_codes": set(),
         "_outcome": {}, "_source_check": source_check}
     blocked, held = _process_review(state, context, events, {settings.bd_account_ref: account})
     counts = context["_outcome"].get("reconciliation", {})

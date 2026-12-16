@@ -52,7 +52,6 @@ def test_ttf_off_without_timezone_journals_before_one_fee_only_put(settings, tmp
         assert payload["comment"] == "Manual note"
         assert payload["fee"] == Decimal("1.30")
     _, sender = transport(monkeypatch, row, journal_before_dispatch)
-    monkeypatch.setattr(review, "QUALIFIED_EXECUTION", ("isolated-test-admission", 1, 0.0))
     state = review.open_review(str(path), [])
     try:
         result = review.process_review(state, replace(settings, dry_run=False), "token", events)
@@ -73,7 +72,6 @@ def test_pending_request_never_resends_and_simulation_cannot_settle(settings, tm
     events[event.comment]["values"]["fee"] = "1.30"
     events[event.comment]["payload"]["fee"] = Decimal("1.30")
     rows, sender = transport(monkeypatch, row)
-    monkeypatch.setattr(review, "QUALIFIED_EXECUTION", ("isolated-test-admission", 1, 0.0))
     path = tmp_path / "review.yaml"
     state = review.open_review(str(path), [])
     try:
@@ -114,7 +112,6 @@ def test_extra_matching_readback_keeps_request_pending(settings, tmp_path, monke
     original_put = sender.side_effect
     sender.side_effect = lambda *args, **kwargs: (add_duplicate(
         json.loads(kwargs["data"], parse_float=Decimal)), original_put(*args, **kwargs))[1]
-    monkeypatch.setattr(review, "QUALIFIED_EXECUTION", ("isolated-test-admission", 1, 0.0))
     state = review.open_review(str(tmp_path / "review.yaml"), [])
     try:
         result = review.process_review(state, replace(settings, dry_run=False), "token", events)
@@ -288,15 +285,14 @@ def test_journal_publication_crash_recovers_only_exact_generation(tmp_path, monk
 
 
 def test_confirmed_previous_process_retains_delay_for_unsent_work(settings, tmp_path, monkeypatch):
-    """Derived two-operation chain; each process is limited only by test admission."""
+    """The first run confirms a correction before a second source event is available."""
     row, event, events = sample()
     other = replace(event, date="2025-02-04T00:00:00+00:00", comment=event.comment[:-1] + "a")
-    events.update(review.source_events([other], "TESTACCOUNT", {other.comment: [{"sha256": "b" * 64}]}))
+    later_events = review.source_events([other], "TESTACCOUNT", {other.comment: [{"sha256": "b" * 64}]})
     rows, sender = transport(monkeypatch, row)
     rows.append({**deepcopy(row), "id": "second", "date": other.date, "comment": other.comment})
     sleeps = []
     monkeypatch.setattr(review.time, "sleep", sleeps.append)
-    monkeypatch.setattr(review, "QUALIFIED_EXECUTION", ("isolated-test-admission", 1, 150.0))
     configured = replace(settings, dry_run=False, activity_reconciliation="conservative", timezone="Europe/Paris")
     path = tmp_path / "review.yaml"
     state = review.open_review(str(path), [])
@@ -305,6 +301,7 @@ def test_confirmed_previous_process_retains_delay_for_unsent_work(settings, tmp_
         assert sleeps == []
     finally:
         review.close_review(state)
+    events.update(later_events)
     state = review.open_review(str(path), [])
     try:
         assert review.process_review(state, configured, "token", events).corrected == 1

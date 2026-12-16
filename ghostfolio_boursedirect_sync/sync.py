@@ -373,7 +373,6 @@ def select_account_activities(
             selected.append(candidate)
     # IBKR sync.py:580,960 checks net holdings after duplicates are removed.
     # BD uses exact chronological running quantities, SELL first on equal dates.
-    # This is a simulation only. Task 6.1 must advance real holdings on readback.
     positions = dict(existing.positions)
     guarded = []
     for candidate in sorted(selected, key=lambda a: (a.date, a.type != "SELL", a.comment)):

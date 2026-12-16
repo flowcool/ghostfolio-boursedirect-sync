@@ -43,7 +43,7 @@ def delivery_document(data: bytes) -> dict[str, Any]:
             or not isinstance(document["context"], str)
             or not re.fullmatch(r"[0-9a-f]{64}", document["context"])
             or not isinstance(document["groups"], dict)
-            or any(reason not in ACTION_INSTRUCTIONS or reason == "processing_failure"
+            or any(reason not in ACTION_INSTRUCTIONS
                    or type(count) is not int or count < 1
                    for reason, count in document["groups"].items())
             or document["fingerprint"] != fingerprint(document["groups"])
