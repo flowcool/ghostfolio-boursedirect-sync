@@ -2,9 +2,10 @@
 FROM python:3.15.3-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
 
 WORKDIR /app
-# Refresh OpenSSL from Debian security, as for the other pinned-base packages.
+# Refresh OpenSSL and shadow-utils (login.defs, CVE-2026-150246) from Debian security,
+# as for the other pinned-base packages.
 RUN apt-get update && apt-get install -y --no-install-recommends apt libapt-pkg7.0 libzstd1 zlib1g \
-        openssl libssl3t64 openssl-provider-legacy poppler-utils tzdata \
+        openssl libssl3t64 openssl-provider-legacy poppler-utils tzdata login.defs \
     && rm -rf /var/lib/apt/lists/*
 
 # Install supercronic for cron support.
