@@ -150,17 +150,23 @@ def checked_amounts(kind: Literal["BUY", "SELL", "DIVIDEND"], block: str, net: D
     return fields
 
 
+def has_credit_amount(line: str, amount_start: int, columns: tuple[int, int] | None) -> bool:
+    if columns is None:
+        return False
+    debit_column, credit_column = columns
+    return amount_start >= credit_column and not line[debit_column:credit_column].strip()
+
+
 def capital_repayment_amount(line: str, block: str, columns: tuple[int, int] | None) -> Decimal:
     header = CAPITAL_REPAYMENT_HEADER.fullmatch(line)
     if header is None or columns is None:
         raise RuntimeError("notice_unreadable")
-    debit_column, credit_column = columns
     credit = decimal(header[1])
     fields = checked_amounts("DIVIDEND", block, credit, "EUR")
     quantity, price, gross = (fields[field] for field in ("QUANTITE", "PX UN.BRUT", "BRUT"))
     with localcontext() as context:
         context.prec = max(28, sum(len(format(value, "f")) for value in (quantity, price, gross, credit)) + 8)
-        if (header.start(1) < credit_column or line[debit_column:credit_column].strip()
+        if (not has_credit_amount(line, header.start(1), columns)
                 or price <= 0 or gross != credit
                 or (quantity.copy_abs() * price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) != gross
                 or fields["COMMISSION"] != 0 or fields.get("CRED. IMPOT", Decimal(0)) != 0):
@@ -269,11 +275,10 @@ def parse_text(text: str) -> Notice:
     ttf_rows: list[TTF] = []
     reinvestments: dict[str, list[tuple[date, Decimal, dict[str, Decimal]]]] = defaultdict(list)
     columns = None
-    if any(CAPITAL_REPAYMENT_ROW.match(lines[index]) or REINVESTMENT_ROW.match(lines[index]) for index in starts):
-        column_headers = [match for line in lines[:starts[0]]
-                          if (match := CASH_COLUMN_HEADERS.search(line)) is not None]
-        if len(column_headers) == 1:
-            columns = (column_headers[0].start(1), column_headers[0].start(2))
+    column_headers = [match for line in lines[:starts[0]]
+                      if (match := CASH_COLUMN_HEADERS.search(line)) is not None]
+    if len(column_headers) == 1:
+        columns = (column_headers[0].start(1), column_headers[0].start(2))
     for rank, index in enumerate(starts):
         end = starts[rank + 1] if rank + 1 < len(starts) else len(lines)
         block = "\n".join(lines[index + 1:end])
@@ -341,6 +346,8 @@ def parse_text(text: str) -> Notice:
         kind: Literal["BUY", "SELL", "DIVIDEND"] = (
             "DIVIDEND" if header[2] == "COUPONS" else "BUY" if header[2].startswith("ACHAT") else "SELL"
         )
+        if kind == "DIVIDEND" and not has_credit_amount(lines[index], header.start(4), columns):
+            raise RuntimeError("amount_check_failed")
         fields = checked_amounts(kind, block, decimal(header[4]), "EUR")
         inferred_brokerages += int(kind == "BUY" and re.search(r"\bCOURTAGE\s*:", block) is None)
         trades.append(Trade(day, header[3],

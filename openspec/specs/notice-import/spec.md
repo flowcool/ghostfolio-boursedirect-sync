@@ -131,7 +131,7 @@ no exemption. A partially readable old date SHALL NOT exempt an unreadable file.
 
 ### Requirement: Amount checks
 
-Amounts SHALL be EUR. BUY/SELL: abs(QUANTITE)×COURS, HALF_UP cents, equals BRUT; preserve quantity/price. BUY-debit=BRUT+COURTAGE+TVA; SELL-credit=BRUT−COURTAGE−TVA; TVA=0. Missing BUY brokerage=0 only with explicit TVA=0/Debit=BRUT: `brokerage_zero_inferred`. Coupons: positive EUR credits; otherwise `amount_check_failed`, affected rows withheld.
+Amounts SHALL be EUR. BUY/SELL: abs(QUANTITE)×COURS, HALF_UP cents, equals BRUT; preserve quantity/price. BUY-debit=BRUT+COURTAGE+TVA; SELL-credit=BRUT−COURTAGE−TVA; TVA=0. Missing BUY brokerage=0 only with explicit TVA=0/Debit=BRUT: `brokerage_zero_inferred`. A coupon SHALL show a positive EUR amount in the credit column and an empty debit column. If either column cannot be verified or the amount check fails, the connector SHALL report `amount_check_failed` and withhold every row of that notice.
 
 #### Scenario: Altered gross
 - **WHEN** BRUT inconsistent
