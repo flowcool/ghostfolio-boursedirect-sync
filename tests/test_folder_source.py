@@ -491,3 +491,149 @@ def test_undated_operation_without_isin_cannot_disappear(settings, monkeypatch, 
     assert codes == {"notice_unreadable"}
     post.assert_not_called()
     put.assert_not_called()
+
+
+def test_folder_review_reports_approval_and_previews_approved_correction(settings, monkeypatch, tmp_path, caplog):
+    from test_activity_review import sample
+    from test_manual_history import approve
+
+    from ghostfolio_boursedirect_sync import review_files
+
+    review = tmp_path / "review.yaml"
+    source, post, put = folder_cycle(
+        settings, monkeypatch, tmp_path, ACTIVITY_REVIEW_FILE=review, DRY_RUN=1,
+    )
+    (source / "buy.pdf").write_bytes((FIXTURES / "pdf_buy.txt").read_bytes())
+    row, event, _ = sample()
+    monkeypatch.setattr(ghostfolio, "read_activities", lambda *_: ghostfolio.index_existing_activities(
+        {"count": 1, "activities": [row]},
+    ))
+
+    errors, actions = set(), {}
+    assert app.run_sync(errors, actions=actions) == 0
+    assert errors == {"review_approval"}
+    assert actions == {"review_approval": {event.comment}}
+    approve(review)
+
+    with caplog.at_level("INFO"):
+        errors.clear()
+        assert app.run_sync(errors) == 0
+
+    assert not errors
+    document = review_files.read_yaml(review.read_bytes())
+    correction, = document["activity_corrections"].values()
+    assert correction["status"] == "would correct"
+    assert "DRY RUN would correct activity existing" in caplog.text
+    assert "Summary: simulated=0 duplicates=0 corrections=1" in caplog.text
+    assert "Review summary: conforming=0 corrections=0 migrations=0 held=1 deferred=0 would_correct=1" in caplog.text
+    post.assert_not_called()
+    put.assert_not_called()
+
+
+def test_folder_review_omits_rejected_manual_association_from_actions(settings, monkeypatch, tmp_path):
+    import yaml
+    from test_activity_review import sample
+
+    from ghostfolio_boursedirect_sync import review_files
+
+    review = tmp_path / "review.yaml"
+    source, post, put = folder_cycle(
+        settings, monkeypatch, tmp_path, ACTIVITY_REVIEW_FILE=review, DRY_RUN=1,
+    )
+    (source / "buy.pdf").write_bytes((FIXTURES / "pdf_buy.txt").read_bytes())
+    row, _, _ = sample()
+    row["comment"] = "Example manual buy"
+    index = ghostfolio.index_existing_activities({"count": 1, "activities": [row]})
+    monkeypatch.setattr(ghostfolio, "read_activities", lambda *_: index)
+    assert app.run_sync(set()) == 0
+    document = review_files.read_yaml(review.read_bytes())
+    correction, = document["activity_corrections"].values()
+    correction["decision"] = "reject"
+    review.write_text(yaml.safe_dump(document, sort_keys=False))
+
+    errors, actions = set(), {}
+    assert app.run_sync(errors, actions=actions) == 0
+    assert "review_approval" not in errors
+    assert "review_approval" not in actions
+    assert "review_evidence" not in actions
+    post.assert_not_called()
+    put.assert_not_called()
+
+
+def test_folder_review_reports_conflicting_correction_targets(settings, monkeypatch, tmp_path):
+    from test_activity_review import sample
+
+    review = tmp_path / "review.yaml"
+    source, post, put = folder_cycle(
+        settings, monkeypatch, tmp_path, ACTIVITY_REVIEW_FILE=review, DRY_RUN=1,
+    )
+    (source / "buy.pdf").write_bytes((FIXTURES / "pdf_buy.txt").read_bytes())
+    row, event, _ = sample()
+    row["comment"] = "Example manual buy"
+    index = ghostfolio.index_existing_activities({
+        "count": 2, "activities": [row, {**row, "id": "second"}],
+    })
+    monkeypatch.setattr(ghostfolio, "read_activities", lambda *_: index)
+
+    errors, actions = set(), {}
+    assert app.run_sync(errors, actions=actions) == 0
+    assert errors == {"review_evidence"}
+    assert actions == {"review_evidence": {event.comment}}
+    post.assert_not_called()
+    put.assert_not_called()
+
+
+@pytest.mark.parametrize("confirmed", [True, False], ids=["confirmed", "uncertain"])
+def test_folder_review_requires_readback_of_correction(settings, monkeypatch, tmp_path, caplog, confirmed):
+    from test_activity_review import sample
+    from test_correction_recovery import transport
+    from test_manual_history import approve
+
+    review = tmp_path / "review.yaml"
+    update_activity = ghostfolio.update_reviewed_activity
+    read_activities = ghostfolio.read_activities
+    source, post, _ = folder_cycle(
+        settings, monkeypatch, tmp_path, ACTIVITY_REVIEW_FILE=review, DRY_RUN=1,
+    )
+    (source / "buy.pdf").write_bytes((FIXTURES / "pdf_buy.txt").read_bytes())
+    row, _, _ = sample()
+    rows, put = transport(monkeypatch, row)
+    monkeypatch.setattr(ghostfolio, "update_reviewed_activity", update_activity)
+    monkeypatch.setattr(ghostfolio, "read_activities", read_activities)
+    assert app.run_sync(set()) == 0
+    approve(review)
+
+    if not confirmed:
+        put.side_effect = None
+        put.return_value = Mock(status_code=200)
+    monkeypatch.setenv("DRY_RUN", "0")
+    errors = set()
+    with caplog.at_level("INFO"):
+        assert app.run_sync(errors) == (0 if confirmed else 1)
+
+    assert errors == (set() if confirmed else {"import_unconfirmed"})
+    assert rows[0]["fee"] == (Decimal("1") if confirmed else Decimal("2"))
+    if confirmed:
+        assert "Review summary: conforming=0 corrections=1" in caplog.text
+    put.assert_called_once()
+    post.assert_not_called()
+
+
+def test_folder_review_holds_unverified_coupon_alias(settings, monkeypatch, tmp_path, caplog):
+    from test_manual_history import coupon_case
+
+    source, post, put = folder_cycle(settings, monkeypatch, tmp_path, DRY_RUN=0)
+    (source / "coupon.pdf").write_bytes((FIXTURES / "pdf_coupon.txt").read_bytes())
+    event, row, _ = coupon_case(days=0)
+    row.update(quantity=1, unitPrice=event.unit_price, fee=0)
+    row["assetProfile"].pop("isin")
+    index = ghostfolio.index_existing_activities({"count": 1, "activities": [row]})
+    monkeypatch.setattr(ghostfolio, "read_activities", lambda *_: index)
+    monkeypatch.setattr(ghostfolio, "lookup_symbol", lambda *args: event.isin + ".SG")
+
+    actions = {}
+    assert app.run_sync(set(), actions=actions) == 0
+    assert actions == {"review_evidence": {event.comment}}
+    assert "unverified symbol association" in caplog.text
+    post.assert_not_called()
+    put.assert_not_called()
