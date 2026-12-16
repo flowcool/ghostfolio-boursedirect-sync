@@ -68,6 +68,15 @@ def test_coupon_uses_printed_net_and_does_not_infer_tax_from_gross():
     assert candidate.comment.startswith("BD#v3#TESTACCOUNT:DIVIDEND:")
 
 
+@pytest.mark.parametrize("name", ["pdf_coupon_debit.txt", "pdf_coupon.txt"])
+def test_coupon_requires_a_proven_credit_column(name):
+    text = (FIXTURES / name).read_text()
+    if name == "pdf_coupon.txt":
+        text = "\n".join(line for line in text.splitlines() if "Débit (€)" not in line)
+    with pytest.raises(RuntimeError, match="^amount_check_failed$"):
+        notices.parse_text(text)
+
+
 @pytest.mark.parametrize("old,new,code", [
     ("4,86", "0,00", "amount_check_failed"),
     ("4,86", "-4,86", "amount_check_failed"),
@@ -173,7 +182,7 @@ def test_net_comparison_preserves_precision_under_small_decimal_context():
 
 def test_source_copies_and_identical_occurrences_remain_distinct():
     text = coupon_text()
-    repeated = text + text.split("\n", 1)[1]
+    repeated = text + text.split("\n\n", 1)[1]
     notice = notices.parse_text(repeated)
     candidates = [sync.activity(t, {t.isin: "EXAMPLE.PA"}, "target", notice.account_ref,
                                 sync.notice_namespace(notice), rank)

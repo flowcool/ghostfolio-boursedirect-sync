@@ -1,4 +1,5 @@
   COMPTE N°                      TEST ACCOUNTEUR PEA
+       Date                                                                                        Débit (€)   Crédit (€)
 
    22/05/2024           COUPONS                              FR0000000002 ANONYMIZED EQUITY                    12,36
 
