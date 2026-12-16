@@ -40,25 +40,3 @@ def preserved_values(row: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(result, dict):
         raise ValueError("Invalid preserved activity")
     return result
-
-
-def preserved_equal(before: dict[str, Any], after: dict[str, Any]) -> bool:
-    def equal(left: Any, right: Any) -> bool:
-        if isinstance(left, dict) and isinstance(right, dict):
-            return left.keys() == right.keys() and all(equal(left[key], right[key]) for key in left)
-        if isinstance(left, list) and isinstance(right, list):
-            return len(left) == len(right) and all(equal(a, b) for a, b in zip(left, right, strict=True))
-        # Raw live JSON retains Decimal types. Canonical journal evidence keeps
-        # their exact text; compare that pair without normalizing arbitrary text.
-        if isinstance(left, Decimal) and isinstance(right, str):
-            return left.is_finite() and left == Decimal(right)
-        if isinstance(right, Decimal) and isinstance(left, str):
-            return right.is_finite() and right == Decimal(left)
-        if isinstance(left, bool) or isinstance(right, bool):
-            return type(left) is type(right) and left == right
-        return bool(left == right)
-
-    try:
-        return equal(preserved_values(before), preserved_values(after))
-    except (ValueError, ArithmeticError, TypeError):
-        return False

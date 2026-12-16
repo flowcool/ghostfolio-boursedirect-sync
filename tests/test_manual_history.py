@@ -31,9 +31,9 @@ def test_manual_fee_only_preserves_every_other_value_and_requires_manual_yes(sid
     assert item["changed fields"] == ["fee"]
     assert item["proposed values"]["comment"] == row["comment"]
     assert not item["automatic eligible"]
-    assert review.selected_proposals(proposals)[0] == []
+    assert review.selected_proposals(proposals) == []
     item["approve"] = "yes"
-    assert len(review.selected_proposals(proposals)[0]) == 1
+    assert len(review.selected_proposals(proposals)) == 1
 
 
 def coupon_case(currency="EUR", days=25):
@@ -65,7 +65,7 @@ def test_manual_coupon_mutual_uniqueness_and_recognized_identity_precedence():
     for item in proposals.values():
         item["approve"] = "yes"
         assert not item["actionable"]
-    assert not review.selected_proposals(proposals)[0]
+    assert not review.selected_proposals(proposals)
     exact = {**row, "id": "recognized", "comment": event.comment}
     proposals, _ = review.refresh_proposals({}, events, [row, exact], {"TESTACCOUNT": "target"})
     assert {item["activity id"] for item in proposals.values()} == {"recognized"}

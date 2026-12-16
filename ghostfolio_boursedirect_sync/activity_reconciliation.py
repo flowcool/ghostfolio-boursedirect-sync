@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 PROFILES = ("off", "conservative", "balanced", "permissive")
 POLICY_VERSION = "profiled-activity-reconciliation-v1"
-PRECISION = {"JPY": 0, "GBP": 2, "USD": 2, "EUR": 2, "CAD": 2}
+EUR_PRECISION = 2
 LIMITS = {"conservative": (0, Decimal(0)),
           "balanced": (1, Decimal("0.001")),
           "permissive": (100, Decimal("0.01"))}
@@ -54,15 +54,9 @@ def date_eligible(name: str, source: str, target: str, kind: str,
         return False, {"reason": "Missing or invalid timezone or timestamp"}
 
 
-def denomination(currency: str) -> tuple[str, Decimal]:
-    """Keep EUR amounts unchanged. No conversion grants BD authority."""
-    return currency, Decimal(1)
-
-
 def gross_within_limits(name: str, source: Decimal, destination: Decimal,
                         currency: str) -> bool:
-    major, _ = denomination(currency)
-    if (name not in LIMITS or major != "EUR" or not source.is_finite()
+    if (name not in LIMITS or currency != "EUR" or not source.is_finite()
             or not destination.is_finite() or source <= 0 or destination <= 0):
         return False
     units, relative = LIMITS[name]
@@ -70,7 +64,7 @@ def gross_within_limits(name: str, source: Decimal, destination: Decimal,
         context.prec = arithmetic_precision(source, destination, relative)
         difference = abs(destination - source)
         # Multiplication avoids division rounding at the inclusive relative edge.
-        return (difference <= Decimal(units).scaleb(-PRECISION[major])
+        return (difference <= Decimal(units).scaleb(-EUR_PRECISION)
                 and difference <= source * relative)
 
 
@@ -109,14 +103,14 @@ def _group_diagnosis(events: Mapping[str, Any], proposals: Mapping[str, Any]) ->
             sums: dict[str, dict[str, Decimal]] = {}
             for key, values in records.items():
                 try:
-                    currency, factor = denomination(values["currency"])
+                    currency = values["currency"]
                     with localcontext() as context:
                         context.prec = arithmetic_precision(records, events)
                         quantity = Decimal(values["quantity"])
-                        gross = quantity * Decimal(values["unitPrice"]) * factor
-                        if source and currency in PRECISION:
+                        gross = quantity * Decimal(values["unitPrice"])
+                        if source and currency == "EUR":
                             gross = Decimal(numeric_evidence(events[key], values)["source gross"])
-                        fee = Decimal(values["fee"]) * factor
+                        fee = Decimal(values["fee"])
                         aggregate = sums.setdefault(currency, {"quantity": Decimal(0), "gross": Decimal(0), "fee": Decimal(0)})
                         for field, amount in (("quantity", quantity), ("gross", gross), ("fee", fee)):
                             aggregate[field] += amount
@@ -135,8 +129,8 @@ def _group_diagnosis(events: Mapping[str, Any], proposals: Mapping[str, Any]) ->
             "destination activities": sorted(targets), "source count": len(sources), "destination count": len(targets),
             "source totals": source_totals, "destination totals": target_totals, "differences": differences,
             "gross display differences": {currency: format(Decimal(values["gross"]).quantize(
-                Decimal(1).scaleb(-PRECISION[currency]), rounding=ROUND_HALF_EVEN), "f")
-                if currency in PRECISION else values["gross"] for currency, values in differences.items()},
+                Decimal(1).scaleb(-EUR_PRECISION), rounding=ROUND_HALF_EVEN), "f")
+                if currency == "EUR" else values["gross"] for currency, values in differences.items()},
             "source records": {key: {field: values.get(field) for field in
                                     ("date", "type", "symbol", "currency", "quantity", "unitPrice", "fee")}
                                for key, values in source_records.items()},

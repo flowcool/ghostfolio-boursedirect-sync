@@ -135,10 +135,9 @@ def test_competing_candidates_hold_only_related_events_even_with_one_yes():
     alternative = {**row, "id": "alternative"}
     proposals, held = review.refresh_proposals({}, events, [row, alternative], {"TESTACCOUNT": "target"})
     next(iter(proposals.values()))["approve"] = "yes"
-    selected, blocked_accounts = review.selected_proposals(proposals)
+    selected = review.selected_proposals(proposals)
     assert held == {event.comment}
     assert selected == []
-    assert blocked_accounts == set()
 
 
 def test_missing_source_clears_authority_and_keeps_hold():
