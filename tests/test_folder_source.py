@@ -312,7 +312,7 @@ def test_review_output_cannot_overlap_folder(settings, monkeypatch, tmp_path):
 def test_folder_review_evidence_survives_rename_but_not_changed_bytes(settings, monkeypatch, tmp_path):
     from test_activity_review import sample
 
-    from ghostfolio_boursedirect_sync import activity_review as review
+    from ghostfolio_boursedirect_sync import review_matching
 
     source, post, put = folder_cycle(settings, monkeypatch, tmp_path)
     path = source / "buy.pdf"
@@ -321,15 +321,15 @@ def test_folder_review_evidence_survives_rename_but_not_changed_bytes(settings, 
     row, event, _ = sample()
     def evidence():
         document = folder.acquire(str(source)).documents[0]
-        return review.source_events([event], "TESTACCOUNT", {event.comment: [
+        return review_matching.source_events([event], "TESTACCOUNT", {event.comment: [
             {"id": document.reference, "sha256": document.reference.removeprefix("sha256:")} ]})
-    first, _ = review.refresh_proposals({}, evidence(), [row], {"TESTACCOUNT": "target"})
+    first, _ = review_matching.refresh_proposals({}, evidence(), [row], {"TESTACCOUNT": "target"})
     next(iter(first.values()))["approve"] = "yes"
     path = path.rename(source / "renamed.pdf")
-    same, _ = review.refresh_proposals(first, evidence(), [row], {"TESTACCOUNT": "target"})
+    same, _ = review_matching.refresh_proposals(first, evidence(), [row], {"TESTACCOUNT": "target"})
     assert next(iter(same.values()))["approve"] == "yes"
     path.write_bytes(data + b"\n")
-    changed, _ = review.refresh_proposals(same, evidence(), [row], {"TESTACCOUNT": "target"})
+    changed, _ = review_matching.refresh_proposals(same, evidence(), [row], {"TESTACCOUNT": "target"})
     assert next(iter(changed.values()))["approve"] is None
 
 

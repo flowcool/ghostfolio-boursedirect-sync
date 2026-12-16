@@ -207,7 +207,7 @@ def test_runtime_exception_text_never_reaches_logs_or_notifications(monkeypatch,
     else:
         monkeypatch.setenv("ACTIVITY_REVIEW_FILE", "/review/activities.yaml")
         monkeypatch.setattr(ghostfolio, "lookup_symbol", lambda *_: "EXAMPLE.PA")
-        monkeypatch.setattr(app.activity_review, "open_review", Mock(side_effect=RuntimeError(message)))
+        monkeypatch.setattr(app.review_files, "open_review", Mock(side_effect=RuntimeError(message)))
     with caplog.at_level(logging.DEBUG):
         assert app.main() == 1
     sender.assert_called_once()
@@ -223,7 +223,7 @@ def test_blocked_review_logs_a_fixed_reason_without_private_exception_status(cap
                 "status": "SECRET-CANARY https://user:TOKEN-CANARY@example.invalid"}
     codes = set()
     with caplog.at_level(logging.WARNING):
-        app.activity_review.report_review_outcome({}, {"_codes": codes},
+        app.review_executor.report_review_outcome({}, {"_codes": codes},
                                                  {"derived": proposal}, {"derived-event"}, set())
     assert codes == {"review_evidence"}
     assert "reason=review_evidence" in caplog.text

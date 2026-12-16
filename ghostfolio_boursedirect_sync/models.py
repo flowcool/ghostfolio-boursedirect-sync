@@ -3,7 +3,9 @@
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Literal
+from enum import StrEnum
+from pathlib import Path
+from typing import Any, Literal, NotRequired, TypedDict
 
 
 @dataclass(frozen=True)
@@ -160,6 +162,101 @@ class ReviewResult:
     migrations: int
     codes: set[str]
     counts: dict[str, int]
+
+
+class ReviewStatus(StrEnum):
+    PENDING = "pending"
+    CHANGED_EVIDENCE = "changed evidence; approval cleared"
+    REJECTED = "rejected association"
+    CHANGED_ASSOCIATION = "association changed; rejection cleared"
+    SOURCE_UNAVAILABLE = "source unavailable"
+    TARGET_UNAVAILABLE = "target missing or unavailable"
+    REJECTED_TARGET_ABSENT = "rejected target absent"
+    COMPETING = "Competing source or destination candidates; pair held"
+    UNRESOLVED = "unresolved request; account writes blocked"
+    WOULD_CORRECT = "would correct"
+    DEFERRED = "automatic work deferred"
+
+
+ReviewProposal = TypedDict("ReviewProposal", {
+    "key": str,
+    "source account": str,
+    "source event": str,
+    "destination account": str,
+    "activity id": str,
+    "match reason": str,
+    "current values": dict[str, object],
+    "proposed values": dict[str, object],
+    "changed fields": list[str],
+    "status": str,
+    "approve": object,
+    "actionable": bool,
+    "binding": str,
+    "date context": str,
+    "review revision": str,
+    "section": NotRequired[str],
+    "evidence level": NotRequired[str],
+    "execution path": NotRequired[str],
+    "automatic eligible": NotRequired[bool],
+    "profile": NotRequired[str],
+    "numeric evidence": NotRequired[dict[str, object]],
+    "profile date context": NotRequired[dict[str, object]],
+    "ttf eligible": NotRequired[bool],
+    "source evidence": NotRequired[object],
+    "diagnostic differences": NotRequired[dict[str, object]],
+    "rejection binding": NotRequired[str | None],
+    "rejected": NotRequired[bool],
+    "rejection cooldown": NotRequired[int],
+    "recognized claim": NotRequired[bool],
+    "first eligible": NotRequired[str | None],
+    "queue position": NotRequired[int],
+    "remaining eligible runs": NotRequired[int],
+})
+
+
+ReviewJournalEntry = TypedDict("ReviewJournalEntry", {
+    "source event": str,
+    "destination account": str,
+    "activity id": str,
+    "host": str,
+    "binding": str,
+    "before": dict[str, object],
+    "after": dict[str, object],
+    "request": dict[str, object],
+    "status": Literal["pending", "confirmed"],
+    "verified result": dict[str, object] | None,
+    "proposal key": str,
+    "review revision": str,
+    "authority": NotRequired[str],
+    "eligibility": NotRequired[dict[str, object]],
+})
+
+
+class ReviewJournal(TypedDict):
+    version: int
+    entries: dict[str, ReviewJournalEntry]
+
+
+class ReviewDocument(TypedDict):
+    version: int
+    proposals: dict[str, ReviewProposal]
+    consistent: NotRequired[dict[str, object]]
+    groups: NotRequired[dict[str, object]]
+    summary: NotRequired[dict[str, object]]
+
+
+class ReviewState(TypedDict):
+    path: Path
+    journal_path: Path
+    inputs: list[Path]
+    lock: int
+    original: bytes | None
+    journal_original: bytes | None
+    document: ReviewDocument
+    journal: ReviewJournal
+    state_path: Path
+    state_original: bytes | None
+    evidence: dict[str, Any]
 
 
 DocumentReference = int | str

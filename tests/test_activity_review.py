@@ -1,18 +1,21 @@
 """Review file behavior; financial examples derive from anonymized PDF fixtures."""
 
+import json
 import os
+from hashlib import sha256
+from types import SimpleNamespace
 
 import pytest
 
-from ghostfolio_boursedirect_sync import activity_review as review
+from ghostfolio_boursedirect_sync import review_executor, review_files, review_matching
 
 
 def test_private_review_roundtrip_detects_concurrent_operator_edit(tmp_path):
     path = tmp_path / "review.yaml"
-    state = review.open_review(str(path), [])
+    state = review_files.open_review(str(path), [])
     try:
-        review.publish_review(state, {"version": 1, "proposals": {}})
-        assert review.read_yaml(path.read_bytes())["version"] == 3
+        review_files.publish_review(state, {"version": 1, "proposals": {}})
+        assert review_files.read_yaml(path.read_bytes())["version"] == 3
         assert path.stat().st_mode & 0o777 == 0o640
         for companion in (".state.yaml", ".journal.yaml", ".lock"):
             companion_path = type(path)(str(path) + companion)
@@ -20,9 +23,9 @@ def test_private_review_roundtrip_detects_concurrent_operator_edit(tmp_path):
                 assert companion_path.stat().st_mode & 0o777 == 0o640
         path.write_bytes(path.read_bytes() + b"\n")
         with pytest.raises(RuntimeError):
-            review.assert_unchanged(state)
+            review_files.assert_unchanged(state)
     finally:
-        review.close_review(state)
+        review_files.close_review(state)
 
 
 @pytest.mark.parametrize("kind", ["public-parent", "group-write-parent", "public-file", "group-write-file", "symlink", "missing", "hardlink", "overlap"])
@@ -50,14 +53,14 @@ def test_unsafe_review_paths_fail_before_financial_work(tmp_path, kind):
     elif kind == "overlap":
         path = source
     with pytest.raises(RuntimeError):
-        review.open_review(str(path), [str(source)])
+        review_files.open_review(str(path), [str(source)])
 
 
 def test_decision_yes_is_literal_and_duplicate_yaml_keys_are_rejected():
-    assert review.read_yaml(b"decision: yes")["decision"] == "yes"
-    assert review.read_yaml(b"decision: true")["decision"] is True
+    assert review_files.read_yaml(b"decision: yes")["decision"] == "yes"
+    assert review_files.read_yaml(b"decision: true")["decision"] is True
     with pytest.raises(RuntimeError):
-        review.read_yaml(b"version: 1\nversion: 2\n")
+        review_files.read_yaml(b"version: 1\nversion: 2\n")
 
 
 
@@ -66,22 +69,67 @@ def sample():
 
     row = existing_row(userId="owner", tags=[], fee=2)
     event = proposed()
-    events = review.source_events([event], "TESTACCOUNT", {event.comment: [{"sha256": "a" * 64}]})
+    events = review_matching.source_events([event], "TESTACCOUNT", {event.comment: [{"sha256": "a" * 64}]})
     return row, event, events
+
+
+@pytest.mark.parametrize(("version", "original_digest"), [
+    (1, "b1f04274bb8778d6e616cb6358f69b61988a8473b777ed82658b9c8a2d1a3a3e"),
+    (2, "768c720b4acfb2c14271d4aef92d81b685fb08ec6a811361a55e69bc38d71986"),
+    (3, "d38ede9d5807ac40525ce29cfadffcdf2b60b3fbb03016bfe73f928a8492f9ae"),
+])
+def test_review_bytes_match_before_split(tmp_path, monkeypatch, version, original_digest):
+    # The digests come from the pre-split writer with the same anonymized proposal.
+    monkeypatch.setattr(review_matching, "uuid4", lambda: SimpleNamespace(hex="1" * 32))
+    row, _, events = sample()
+    proposals, _ = review_matching.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"})
+    # Legacy fixtures use explicit values. The YAML loader expands aliases.
+    legacy = json.loads(json.dumps(proposals))
+    path = tmp_path / "review.yaml"
+    if version == 1:
+        review_files.atomic_yaml(path, {"version": 1, "proposals": legacy})
+    elif version == 2:
+        review_files.atomic_yaml(path, {
+            "version": 2, "reference_updates": {}, "activity_corrections": legacy,
+        })
+    else:
+        state = review_files.open_review(str(path), [])
+        try:
+            review_files.publish_review(state, {"version": 1, "proposals": proposals})
+        finally:
+            review_files.close_review(state)
+    original = path.read_bytes()
+    assert sha256(original).hexdigest() == original_digest
+    review_files.atomic_yaml(path, review_files.read_yaml(original))
+    assert path.read_bytes() == original
+
+    state = review_files.open_review(str(path), [])
+    try:
+        assert state["document"]["proposals"] == proposals
+        review_files.publish_review(state, state["document"])
+        view = path.read_bytes()
+        assert sha256(view).hexdigest() == "d38ede9d5807ac40525ce29cfadffcdf2b60b3fbb03016bfe73f928a8492f9ae"
+        private = state["state_path"].read_bytes()
+        assert sha256(private).hexdigest() == "be081d881c53cd6448c87ca267b384788628a0356e8230827a0130807a90d11b"
+        review_files.publish_review(state, state["document"])
+        assert path.read_bytes() == view
+        assert state["state_path"].read_bytes() == private
+    finally:
+        review_files.close_review(state)
 
 
 def test_proposal_keeps_notes_and_consent_only_for_unchanged_evidence():
     row, event, events = sample()
     row["comment"] += "\n\nPrivate note"
-    first, held = review.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"})
+    first, held = review_matching.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"})
     item = next(iter(first.values()))
     assert held == {event.comment}
     assert item["changed fields"] == ["fee"]
     assert item["proposed values"]["comment"].endswith("Private note")
     item["approve"] = "yes"
-    same, _ = review.refresh_proposals(first, events, [row], {"TESTACCOUNT": "target"})
+    same, _ = review_matching.refresh_proposals(first, events, [row], {"TESTACCOUNT": "target"})
     assert next(iter(same.values()))["approve"] == "yes"
-    changed, _ = review.refresh_proposals(same, events, [{**row, "fee": 3}], {"TESTACCOUNT": "target"})
+    changed, _ = review_matching.refresh_proposals(same, events, [{**row, "fee": 3}], {"TESTACCOUNT": "target"})
     assert next(iter(changed.values()))["approve"] is None
 
 
@@ -93,13 +141,13 @@ def test_manual_yes_cannot_approve_immutable_or_conflicting_fields(change):
     row.update(change)
     if change.get("type") == "SELL":
         with pytest.raises(RuntimeError, match="invalid_identity"):
-            review.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"})
+            review_matching.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"})
         return
     with pytest.raises(RuntimeError, match="owned_activity_conflict"):
-        review.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"})
+        review_matching.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"})
     # A nearby unowned row stays a blocked review proposal, never executable.
     row["comment"] = "Manual note"
-    proposals, held = review.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"})
+    proposals, held = review_matching.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"})
     if proposals:
         assert not next(iter(proposals.values()))["actionable"]
         assert event.comment in held
@@ -113,16 +161,16 @@ def test_manual_yes_cannot_approve_immutable_or_conflicting_fields(change):
 def test_unchanged_unowned_duplicate_does_not_require_migration(comment):
     row, event, events = sample()
     row.update(comment=comment, fee=1)
-    proposals, held = review.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"})
+    proposals, held = review_matching.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"})
     assert proposals == {}
     assert held == set()
 
 
 def test_changed_yes_cannot_be_replaced_by_immediate_profile_authority():
     row, event, events = sample()
-    first, _ = review.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"}, reconciliation="conservative")
+    first, _ = review_matching.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"}, reconciliation="conservative")
     next(iter(first.values()))["approve"] = "yes"
-    changed, _ = review.refresh_proposals(first, events, [{**row, "fee": 3}],
+    changed, _ = review_matching.refresh_proposals(first, events, [{**row, "fee": 3}],
                                         {"TESTACCOUNT": "target"}, reconciliation="conservative")
     item = next(iter(changed.values()))
     assert item["approve"] is None
@@ -133,18 +181,18 @@ def test_competing_candidates_hold_only_related_events_even_with_one_yes():
     row, event, events = sample()
     row["comment"] = "Manual note"
     alternative = {**row, "id": "alternative"}
-    proposals, held = review.refresh_proposals({}, events, [row, alternative], {"TESTACCOUNT": "target"})
+    proposals, held = review_matching.refresh_proposals({}, events, [row, alternative], {"TESTACCOUNT": "target"})
     next(iter(proposals.values()))["approve"] = "yes"
-    selected = review.selected_proposals(proposals)
+    selected = review_executor.selected_proposals(proposals)
     assert held == {event.comment}
     assert selected == []
 
 
 def test_missing_source_clears_authority_and_keeps_hold():
     row, event, events = sample()
-    first, _ = review.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"})
+    first, _ = review_matching.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"})
     next(iter(first.values()))["approve"] = "yes"
-    missing, held = review.refresh_proposals(first, {}, [row], {"TESTACCOUNT": "target"})
+    missing, held = review_matching.refresh_proposals(first, {}, [row], {"TESTACCOUNT": "target"})
     item = next(iter(missing.values()))
     assert held == {event.comment}
     assert not item["actionable"]
@@ -163,7 +211,7 @@ def test_legacy_migration_requires_reproducible_pdf_hash_inputs():
     notice = notices.parse_text(text)
     event = sync.activity(notice.trades[0], {notice.trades[0].isin: "EXAMPLE.PA"}, "target",
                           notice.account_ref, sync.notice_namespace(notice), 0)
-    events = review.source_events([event], notice.account_ref, {event.comment: [{"sha256": "a" * 64}]})
+    events = review_matching.source_events([event], notice.account_ref, {event.comment: [{"sha256": "a" * 64}]})
     # Independent reproduction of legacy-wip notice_identity; no edited review input.
     namespace = hashlib.sha256(b'["TESTACCOUNT PEA","target"]').hexdigest()
     body = {"kind": "BUY", "date": "2025-02-03", "isin": "FR0000120271",
@@ -176,7 +224,7 @@ def test_legacy_migration_requires_reproducible_pdf_hash_inputs():
     row.update(date=event.date, quantity=event.quantity, unitPrice=event.unit_price,
                fee=3, comment=reference + "\n\nKeep notes")
     row["assetProfile"]["isin"] = event.isin
-    proposals, _ = review.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"})
+    proposals, _ = review_matching.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"})
     proposal = next(iter(proposals.values()))
     assert proposal["actionable"]
     assert proposal["changed fields"] == ["comment"]
@@ -187,7 +235,7 @@ def test_legacy_migration_requires_reproducible_pdf_hash_inputs():
     events[event.comment]["brokerage"] = "1"
     events[event.comment]["values"]["fee"] = "1.30"
     events[event.comment]["payload"]["fee"] = Decimal("1.30")
-    ttf_migration, _ = review.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"})
+    ttf_migration, _ = review_matching.refresh_proposals({}, events, [row], {"TESTACCOUNT": "target"})
     migrating = next(iter(ttf_migration.values()))
     assert migrating["changed fields"] == ["comment"]
     assert not migrating["ttf eligible"]
@@ -196,13 +244,13 @@ def test_legacy_migration_requires_reproducible_pdf_hash_inputs():
     missing = notices.parse_text(text.replace("Heure Execution: 12:00:00         Lieu: DEUTSCHER KASSENVEREIN GRUPPE DEUTSC", ""))
     missing_event = sync.activity(missing.trades[0], {missing.trades[0].isin: "EXAMPLE.PA"}, "target",
                                   missing.account_ref, sync.notice_namespace(missing), 0)
-    missing_events = review.source_events([missing_event], missing.account_ref, {})
+    missing_events = review_matching.source_events([missing_event], missing.account_ref, {})
     assert missing_events[missing_event.comment]["legacy"] == []
-    unchanged, held = review.refresh_proposals({}, missing_events, [row], {"TESTACCOUNT": "target"})
+    unchanged, held = review_matching.refresh_proposals({}, missing_events, [row], {"TESTACCOUNT": "target"})
     assert unchanged == {} and held == set()
     # Different financial values still require reproducible correction evidence.
     row["fee"] = 3
-    blocked, _ = review.refresh_proposals({}, missing_events, [row], {"TESTACCOUNT": "target"})
+    blocked, _ = review_matching.refresh_proposals({}, missing_events, [row], {"TESTACCOUNT": "target"})
     assert not next(iter(blocked.values()))["actionable"]
 
 
@@ -210,11 +258,11 @@ def test_group_readable_parent_is_accepted_and_files_are_0640_under_any_umask(tm
     tmp_path.chmod(0o750)
     old = os.umask(0o077)
     try:
-        state = review.open_review(str(tmp_path / "review.yaml"), [])
+        state = review_files.open_review(str(tmp_path / "review.yaml"), [])
         try:
-            review.publish_review(state, {"version": 1, "proposals": {}})
+            review_files.publish_review(state, {"version": 1, "proposals": {}})
         finally:
-            review.close_review(state)
+            review_files.close_review(state)
     finally:
         os.umask(old)
     for name in ("review.yaml", "review.yaml.lock", "review.yaml.state.yaml"):
