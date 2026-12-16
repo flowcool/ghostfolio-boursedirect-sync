@@ -106,7 +106,9 @@ your own project. This project: `ghostfolio-boursedirect-sync`.
   an absent error case does not block delivery. Keep its logged error, exit code
   and write protection. Verify these with explicit derived-data regressions;
   never claim a real financial observation or alter an original PDF.
-  No synthetic protocol proofs. No tests for docs or CI.
+  No synthetic protocol proofs. No tests that assert documentation prose or
+  workflow YAML. Release and operator scripts (`scripts/`) are code: keep their
+  tests (Florent 2026-12-16, infra-n8d8n.9).
 - **Review:** Pullfrog is the only reviewer. No pre-PR review subagents.
   Apply `security-review` when its trigger matches the change.
   Before every code merge, wait for Pullfrog's complete review of the latest
