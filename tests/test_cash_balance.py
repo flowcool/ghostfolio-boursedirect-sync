@@ -209,9 +209,11 @@ def test_custody_fee_date_gates_cash(settings, monkeypatch, tmp_path, caplog, ro
     monkeypatch.setattr(requests, "get", get)
     monkeypatch.setattr(requests, "put", put)
     errors = set()
+    actions = {}
     with caplog.at_level("INFO"):
-        assert app.run_sync(errors) == 0
+        assert app.run_sync(errors, actions=actions) == 0
     assert errors == ({"cash_unavailable"} if blocked else set())
+    assert actions == {}
     assert get.call_count == (0 if blocked else 1 if dry_run else 2)
     assert put.call_count == int(not blocked and not dry_run)
     if put.called:
@@ -220,6 +222,34 @@ def test_custody_fee_date_gates_cash(settings, monkeypatch, tmp_path, caplog, ro
     assert any(record.levelname == "INFO" and record.message.startswith("custody_fee_ignored ")
                for record in caplog.records)
     post.assert_not_called()
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_inferred_zero_brokerage_does_not_block_cash(settings, monkeypatch, tmp_path, caplog, dry_run):
+    source, post, _ = folder_cycle(settings, monkeypatch, tmp_path, CASH_BALANCE=1, DRY_RUN=int(dry_run))
+    (source / "buy.pdf").write_bytes((FIXTURES / "pdf_buy_no_brokerage.txt").read_bytes())
+    (source / "statement.pdf").write_bytes((FIXTURES / "pdf_statement.txt").read_bytes())
+    get = Mock(side_effect=[account_response(), account_response("887.98")])
+    put = Mock(return_value=Mock(status_code=200))
+    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(requests, "put", put)
+    errors = set()
+    actions = {}
+    with caplog.at_level("INFO"):
+        assert app.run_sync(errors, actions=actions) == 0
+    assert errors == set()
+    assert actions == {}
+    assert any(record.levelname == "INFO" and record.message.startswith("brokerage_zero_inferred ")
+               for record in caplog.records)
+    assert "Cash: statement=2025-01-31 later_notices=1 proposed=887.98 EUR" in caplog.text
+    assert f"cash={'simulated' if dry_run else 'updated'}" in caplog.text
+    assert get.call_count == (1 if dry_run else 2)
+    assert post.call_count == int(not dry_run)
+    if dry_run:
+        put.assert_not_called()
+    else:
+        put.assert_called_once()
+        assert json.loads(put.call_args.kwargs["data"], parse_float=Decimal)["balance"] == Decimal("887.98")
 
 
 @pytest.mark.parametrize("row_date, blocked", [
