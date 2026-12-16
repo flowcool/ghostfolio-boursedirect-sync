@@ -270,7 +270,7 @@ def parse_text(text: str) -> Notice:
         raise RuntimeError("notice_unreadable")
     trades: list[Trade] = []
     stops: list[NoticeStop] = []
-    custody_fees = 0
+    custody_fee_dates: list[date] = []
     inferred_brokerages = 0
     ttf_rows: list[TTF] = []
     reinvestments: dict[str, list[tuple[date, Decimal, dict[str, Decimal]]]] = defaultdict(list)
@@ -310,7 +310,7 @@ def parse_text(text: str) -> Notice:
         if custody is not None:
             if any(line.strip() and not FOOTER.fullmatch(line) for line in block.splitlines()):
                 raise RuntimeError("notice_unreadable")
-            custody_fees += 1
+            custody_fee_dates.append(day)
             continue
         if ttf is not None:
             if any(line.strip() and not FOOTER.fullmatch(line) for line in block.splitlines()):
@@ -359,4 +359,4 @@ def parse_text(text: str) -> Notice:
                                             fields, decimal(header[4]), legacy_occurrences),
                             decimal(header[4]).copy_negate() if kind == "BUY" else decimal(header[4])))
     append_optional_dividend_trades(reinvestments, trades, stops)
-    return Notice(account_ref, tuple(trades), custody_fees, inferred_brokerages, tuple(ttf_rows), tuple(stops))
+    return Notice(account_ref, tuple(trades), tuple(custody_fee_dates), inferred_brokerages, tuple(ttf_rows), tuple(stops))
