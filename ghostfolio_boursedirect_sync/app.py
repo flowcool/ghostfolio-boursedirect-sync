@@ -274,6 +274,8 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
                 # Corrections can change holdings context. Never select imports on stale evidence.
                 if corrected:
                     existing = ghostfolio.read_activities(settings, token)
+            except ghostfolio.GhostfolioAccessError:
+                raise
             except (OSError, ValueError, RuntimeError) as exc:
                 code = outcome.redacted_failure(exc).split()[0]
                 if code not in ("import_unconfirmed", "activities_unavailable", "invalid_identity", "owned_activity_conflict",
@@ -361,6 +363,8 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
                 notice_source.verify(settings, acquired)
                 cash_stage = "account update or readback"
                 cash_result = ghostfolio.update_cash_balance(settings, token, account_id, balance.amount)
+            except ghostfolio.GhostfolioAccessError:
+                raise
             except RuntimeError:
                 errors.add("cash_unavailable")
                 log.warning("cash_unavailable: %s failed", cash_stage)

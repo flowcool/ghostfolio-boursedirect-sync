@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+import requests
 from test_pdf_buy import settings  # noqa: F401
 
 from ghostfolio_boursedirect_sync import (
@@ -276,3 +277,31 @@ def test_configured_review_without_results_stays_unavailable(monkeypatch, caplog
     assert "Review summary: unavailable" in caplog.text
     assert "Review summary: conforming=" not in caplog.text
     assert "paperless_unreachable" in caplog.text
+
+
+@pytest.mark.parametrize("stage", ["exchange", "account", "activities"])
+@pytest.mark.parametrize(("status", "transport_error", "code"), [
+    (401, None, "ghostfolio_auth_failed"),
+    (403, None, "ghostfolio_auth_failed"),
+    (None, requests.ConnectionError, "ghostfolio_unreachable"),
+    (None, requests.Timeout, "ghostfolio_unreachable"),
+])
+def test_ghostfolio_access_failure_is_reported(monkeypatch, caplog, stage, status, transport_error, code):
+    text = (Path(__file__).parent / "fixtures/pdf_buy.txt").read_text()
+    monkeypatch.setattr(paperless, "document_ids", lambda _: [1])
+    monkeypatch.setattr(paperless, "original_pdf", lambda *_: b"offline PDF boundary")
+    monkeypatch.setattr(notices, "extract_text", lambda _: text)
+    monkeypatch.setenv("GHOST_ACCOUNT_NAME", "target")
+    monkeypatch.delenv("GHOST_TOKEN", raising=False)
+    monkeypatch.setenv("GHOST_ACCESS_TOKEN", "secret-canary")
+    failure = (transport_error("secret-canary") if transport_error else
+               Mock(status_code=status, content=b"secret-canary"))
+    success = Mock(status_code=200, **{"json.return_value": {"authToken": "secret-canary"}})
+    account = Mock(status_code=200, **{"json.return_value": [{"id": "test", "name": "target"}]})
+    monkeypatch.setattr(requests, "post", Mock(side_effect=[failure if stage == "exchange" else success]))
+    gets = {"exchange": [], "account": [failure], "activities": [account, failure]}
+    monkeypatch.setattr(requests, "get", Mock(side_effect=gets[stage]))
+
+    assert app.main() == 1
+    assert code in caplog.text
+    assert "secret-canary" not in caplog.text

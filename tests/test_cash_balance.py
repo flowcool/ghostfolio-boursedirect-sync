@@ -134,7 +134,8 @@ def test_cash_uncertainty_never_resends(settings, monkeypatch, failure):
                return_value=Mock(status_code=302 if failure == "redirect" else 500 if failure == "http" else 200))
     monkeypatch.setattr(requests, "get", get)
     monkeypatch.setattr(requests, "put", put)
-    with pytest.raises(RuntimeError, match="^cash_unavailable$"):
+    code = "ghostfolio_unreachable" if failure in ("timeout", "read_timeout") else "cash_unavailable"
+    with pytest.raises(RuntimeError, match=f"^{code}$"):
         ghostfolio.update_cash_balance(replace(settings, dry_run=False), "token", "target", Decimal("228.66"))
     assert put.call_count == 1
     assert get.call_count == (1 if failure in ("timeout", "redirect", "http") else 2)
