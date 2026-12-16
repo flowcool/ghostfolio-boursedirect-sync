@@ -301,7 +301,7 @@ def test_action_errors_gate_cash_independently_of_selection(
         expected.add("cash_unavailable")
         assert "unaccounted rows after statement closing" in caplog.text
     else:
-        assert "Cash blocked: run requires user action" in caplog.text
+        assert f"Cash blocked: {'review_approval' if case == 'review_approval' else 'unknown_operation'}" in caplog.text
     assert errors == expected
     assert "cash=unavailable" in caplog.text
     assert post.call_count == int(selected and not dry_run)
@@ -328,7 +328,7 @@ def test_sell_cash_and_latest_statement():
     assert result.notices == 1
 
 
-def test_uncertain_activity_stops_before_cash(settings, monkeypatch, tmp_path):
+def test_uncertain_activity_stops_before_cash(settings, monkeypatch, tmp_path, caplog):
     source, post, _ = folder_cycle(settings, monkeypatch, tmp_path, CASH_BALANCE=1, DRY_RUN=0)
     (source / "buy.pdf").write_bytes((FIXTURES / "pdf_buy.txt").read_bytes())
     (source / "statement.pdf").write_bytes((FIXTURES / "pdf_statement.txt").read_bytes())
@@ -336,8 +336,10 @@ def test_uncertain_activity_stops_before_cash(settings, monkeypatch, tmp_path):
     update = Mock()
     monkeypatch.setattr(ghostfolio, "update_cash_balance", update)
     errors = set()
-    assert app.run_sync(errors) == 1
+    with caplog.at_level("INFO"):
+        assert app.run_sync(errors) == 1
     assert errors == {"import_unconfirmed"}
+    assert "Cash phase not attempted: activity phase did not complete" in caplog.text
     update.assert_not_called()
 
 

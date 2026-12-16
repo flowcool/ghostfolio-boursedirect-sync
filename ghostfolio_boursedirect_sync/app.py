@@ -350,7 +350,8 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
                 created += 1
         # IBKR ghostfolio.py:651: independent, single account cash phase.
         # Run after activity confirmation; never resend an uncertain account PUT.
-        if settings.cash_balance and not errors and not any(actions.values()):
+        cash_blocking_codes = errors | {code for code, events in actions.items() if events}
+        if settings.cash_balance and not cash_blocking_codes:
             cash_stage = "source evidence"
             try:
                 if cash_incomplete or any(day is None or latest_closing is None or day >= latest_closing
@@ -367,6 +368,9 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
             except RuntimeError:
                 errors.add("cash_unavailable")
                 log.warning("cash_unavailable: %s failed", cash_stage)
+        elif settings.cash_balance and "cash_unavailable" not in cash_blocking_codes:
+            safe_codes = cash_blocking_codes & (outcome.FAILURE_CODES | outcome.ACTION_INSTRUCTIONS.keys())
+            log.info("Cash blocked: %s", ", ".join(sorted(safe_codes)) or "run requires user action")
         if activity_blocking:
             log.info("Summary: simulated=%s duplicates=%s other_account_notices=%s unreadable_notices=%s created=0",
                      len(selected.activities) if settings.dry_run else 0, selected.duplicates, other_accounts, unreadable)
@@ -384,14 +388,14 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
         message = outcome.redacted_failure(exc)
         errors.add(message.split()[0])
         log.error("%s document=%s", message, document_id)
+        if cash_result == "unavailable" and "cash_unavailable" not in errors:
+            log.info("Cash phase not attempted: activity phase did not complete")
         if os.environ.get("NOTICE_COVERAGE") == "1" and message in ("notice_source_unavailable", "notice_unreadable"):
             log.error("Notice coverage: incomplete=True; source acquisition failed")
         log.info("Summary: simulated=0 duplicates=%s corrections=%s other_account_notices=%s unreadable_notices=%s created=%s",
                  duplicates, corrected, other_accounts, unreadable, created)
         return 1
     finally:
-        if cash_result == "unavailable" and "cash_unavailable" not in errors:
-            log.info("Cash blocked: run requires user action")
         outcome.log_account_evidence(
             simulated=simulated, accepted=proposals if simulated else created if proposals is not None else None,
             duplicates=duplicates if proposals is not None else None,

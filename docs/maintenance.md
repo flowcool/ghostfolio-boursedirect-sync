@@ -177,7 +177,9 @@ require action but keep exit code 0. Missing proof with a concrete resolution
 action can report `coverage_unverifiable`. Informational history limits alone
 do not request a correction or send an alert.
 `review_unavailable` is a failure with exit code 1. Other existing failures
-retain exit code 1. Custody fees and inferred zero brokerage are information.
+retain exit code 1. The custody fee and inferred zero brokerage messages are
+informational. With `CASH_BALANCE=1`, a custody fee dated after the latest
+statement closing also gives `cash_unavailable` and blocks the cash update.
 The summary separates imports, simulations, duplicates, conforming rows,
 corrections, migrations, holds and deferred work. Counts can overlap.
 

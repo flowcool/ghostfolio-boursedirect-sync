@@ -52,14 +52,18 @@ The computation is independent of which activities are new or already imported,
 and of `IMPORT_CREATE_FROM` when the source is readable. An unreadable Paperless
 document blocks cash unless its reliable date is strictly before the latest
 statement closing; unknown dates and unreadable folder files still block cash.
-Deposits and custody fees after the closing date
-wait for the next statement. This can delay their effect by one month.
+Deposits after the closing date wait for the next statement. A custody fee or
+stopped operation dated after the closing gives `cash_unavailable` until a
+statement covers the row. The importer keeps the current Ghostfolio balance.
+Run errors and required actions also block cash in both modes, even when an
+independent activity can import.
 
 **This replaces the account balance in Ghostfolio.** Keep `DRY_RUN=1` first.
 The preview logs the closing date, later notice count and proposed EUR amount.
-With `DRY_RUN=0`, the importer checks the stored account currency and balance
-after the activity phase. Equal balances give `cash=unchanged` without a PUT.
-Otherwise it sends one balance update and requires exact readback. It keeps
+The importer checks the stored account currency and balance after the activity
+phase in both modes. Equal balances give `cash=unchanged`. A different balance
+gives `cash=simulated` in simulation. In live mode, the importer sends one
+balance update and requires exact readback. It keeps
 the account name, currency, platform, comment and tags. You can set the optional
 platform in the Ghostfolio UI. `NOTICE_COVERAGE=1` still sends no financial write.
 
