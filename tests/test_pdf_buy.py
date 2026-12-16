@@ -202,9 +202,9 @@ def test_writes_remain_unavailable(settings, monkeypatch):
     (None, 1, "reason=invalid_response"),
     ({"symbol": "EXAMPLE.PA"}, 1, "reason=invalid_response"),
     (302, 1, "HTTP 302"),
-    (401, 1, "HTTP 401"),
+    (401, 1, "ghostfolio_auth_failed HTTP 401"),
     (500, 1, "HTTP 500"),
-    (requests.Timeout("sensitive-provider-detail"), 1, "reason=transport"),
+    (requests.Timeout("sensitive-provider-detail"), 1, "ghostfolio_unreachable"),
     (ValueError("sensitive-provider-detail"), 1, "reason=invalid_response"),
 ])
 def test_security_lookup_from_real_buy(settings, monkeypatch, caplog, items, expected, reason):
@@ -242,9 +242,14 @@ def test_security_lookup_from_real_buy(settings, monkeypatch, caplog, items, exp
     assert "offline-bearer" not in caplog.text
     if reason is None:
         assert "Security lookup failed" not in caplog.text
+    elif reason.startswith("ghostfolio_"):
+        assert reason in caplog.text
     else:
         assert f"Security lookup failed isin=FR0000120271 {reason}" in caplog.text
-    if expected:
+    if reason is not None and reason.startswith("ghostfolio_"):
+        assert "type=BUY" not in caplog.text
+        assert "unresolved_security" not in caplog.text
+    elif expected:
         assert "unresolved_security" in caplog.text
         assert "FR0000120271: <yahoo ticker>" in caplog.text
         assert "type=BUY" not in caplog.text
@@ -450,7 +455,8 @@ def test_real_import_refuses_missing_readback_without_resend(settings, monkeypat
     assert requests.post.call_count == 1
 
 
-@pytest.mark.parametrize("outcome", ["timeout", "http_error", "duplicates", "changed", "failed_read"])
+@pytest.mark.parametrize("outcome", ["timeout", "http_error", "duplicates", "changed",
+                                     "failed_read", "unconfirmed_timeout", "rejected"])
 def test_import_confirmation_handles_uncertain_results(settings, monkeypatch, outcome):
     activity = Activity("target", "EXAMPLE.PA", "2025-02-03T00:00:00+00:00", Decimal("4"), Decimal("25.50"), Decimal("1"), "BD#v3#TESTACCOUNT:BUY:proof")
     row = {"id": "created", "accountId": "target", "comment": activity.comment, "type": "BUY", "date": activity.date,
@@ -459,7 +465,11 @@ def test_import_confirmation_handles_uncertain_results(settings, monkeypatch, ou
     rows = [row, {**row, "id": "copy"}] if outcome == "duplicates" else [row]
     if outcome == "changed":
         row["quantity"] = 5
-    post = Mock(side_effect=requests.Timeout()) if outcome == "timeout" else Mock(return_value=Mock(status_code=500 if outcome == "http_error" else 201))
+    if outcome in ("unconfirmed_timeout", "rejected"):
+        rows = []
+    statuses = {"http_error": 500, "rejected": 403}
+    post = (Mock(side_effect=requests.Timeout()) if outcome in ("timeout", "unconfirmed_timeout")
+            else Mock(return_value=Mock(status_code=statuses.get(outcome, 201))))
     get = Mock(side_effect=requests.ConnectionError()) if outcome == "failed_read" else Mock(return_value=Mock(status_code=200, content=json.dumps({"count": len(rows), "activities": rows}).encode()))
     sleep = Mock()
     monkeypatch.setattr(requests, "post", post)
@@ -469,7 +479,8 @@ def test_import_confirmation_handles_uncertain_results(settings, monkeypatch, ou
         ghostfolio.import_activities(settings, "offline", [activity])
         sleep.assert_called_once_with(5)
     else:
-        with pytest.raises(RuntimeError, match="^import_unconfirmed$"):
+        code = "ghostfolio_auth_failed HTTP 403" if outcome == "rejected" else "import_unconfirmed"
+        with pytest.raises(RuntimeError, match=f"^{code}$"):
             ghostfolio.import_activities(settings, "offline", [activity])
     post.assert_called_once()
     get.assert_called_once()

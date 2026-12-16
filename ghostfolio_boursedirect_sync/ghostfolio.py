@@ -178,6 +178,15 @@ def index_existing_activities(data: object, *, now: datetime | None = None) -> A
                          dict(positions), tuple(deepcopy(raw_rows)))
 
 
+class GhostfolioAccessError(RuntimeError):
+    """A redacted authentication or connection failure."""
+
+
+def _check_auth_status(response: requests.Response) -> None:
+    if response.status_code in (401, 403):
+        raise GhostfolioAccessError(f"ghostfolio_auth_failed HTTP {response.status_code}")
+
+
 def read_activities(settings: Settings, token: str) -> ActivityIndex:
     """IBKR ghostfolio.py:208: one full GET, count check and no response-URL trust."""
     try:
@@ -186,8 +195,11 @@ def read_activities(settings: Settings, token: str) -> ActivityIndex:
             headers={"Authorization": f"Bearer {token}"},
             timeout=(10, 60), allow_redirects=False,
         )
+    except (requests.ConnectionError, requests.Timeout):
+        raise GhostfolioAccessError("ghostfolio_unreachable") from None
     except requests.RequestException:
         raise RuntimeError("activities_unavailable") from None
+    _check_auth_status(response)
     if not 200 <= response.status_code < 300:
         raise RuntimeError(f"activities_unavailable HTTP {response.status_code}")
     try:
@@ -209,10 +221,13 @@ def lookup_symbol(settings: Settings, token: str, isin: str) -> str | None:
             params={"query": isin}, headers={"Authorization": f"Bearer {token}"},
             timeout=(10, 60), allow_redirects=False,
         )
+    except (requests.ConnectionError, requests.Timeout):
+        raise GhostfolioAccessError("ghostfolio_unreachable") from None
     except requests.RequestException:
         log.warning("Security lookup failed isin=%s reason=transport", isin)
         return None
     # Pinned IBKR ghostfolio.py:562 reports HTTP failures; BD omits response bodies.
+    _check_auth_status(response)
     if not 200 <= response.status_code < 300:
         log.warning("Security lookup failed isin=%s HTTP %s", isin, response.status_code)
         return None
@@ -246,8 +261,11 @@ def exchange_token(settings: Settings) -> str:
             timeout=(10, 30),
             allow_redirects=False,
         )
+    except (requests.ConnectionError, requests.Timeout):
+        raise GhostfolioAccessError("ghostfolio_unreachable") from None
     except requests.RequestException:
         raise RuntimeError("invalid_configuration Ghostfolio authentication") from None
+    _check_auth_status(response)
     if not 200 <= response.status_code < 300:
         raise RuntimeError(f"invalid_configuration HTTP {response.status_code}")
     try:
@@ -301,7 +319,7 @@ def import_activities(settings: Settings, token: str, activities: Sequence[Activ
     # Decimal values remain JSON numbers. The marker replacement avoids binary
     # float conversion while keeping Ghostfolio DTO validation numeric.
     encoded = decimal_json(payload_rows)
-    uncertain = False
+    access_error: GhostfolioAccessError | None = None
     try:
         response = requests.post(
             f"{settings.ghost_host}/api/v1/import",
@@ -309,21 +327,24 @@ def import_activities(settings: Settings, token: str, activities: Sequence[Activ
             data='{"activities":' + encoded + "}",
             timeout=(10, 120), allow_redirects=False,
         )
+        _check_auth_status(response)
+        uncertain = not 200 <= response.status_code < 300
+    except GhostfolioAccessError as exc:
+        access_error = exc
+        uncertain = True
     except requests.RequestException:
         uncertain = True
-    if not uncertain:
-        uncertain = not 200 <= response.status_code < 300
     # Only an uncertain POST gets a delayed confirmation read. Never resend.
     if uncertain:
         time.sleep(5)
     try:
         confirmed = read_activities(settings, token)
     except RuntimeError:
-        raise RuntimeError("import_unconfirmed") from None
+        raise (access_error or RuntimeError("import_unconfirmed")) from None
     for activity in rows:
         matches = confirmed.identities.get(identity_marker(activity.comment), ())
         if len(matches) != 1:
-            raise RuntimeError("import_unconfirmed")
+            raise access_error or RuntimeError("import_unconfirmed")
         row = matches[0]
         if not (
             row.comment == activity.comment
@@ -337,7 +358,7 @@ def import_activities(settings: Settings, token: str, activities: Sequence[Activ
             and row.fee == activity.fee
             and row.date == activity_instant(activity.date)
         ):
-            raise RuntimeError("import_unconfirmed")
+            raise access_error or RuntimeError("import_unconfirmed")
 
 
 def update_reviewed_activity(settings: Settings, token: str, payload: dict[str, object]) -> None:
@@ -357,6 +378,7 @@ def update_reviewed_activity(settings: Settings, token: str, payload: dict[str, 
         )
     except requests.RequestException:
         raise RuntimeError("import_unconfirmed") from None
+    _check_auth_status(response)
     if not 200 <= response.status_code < 300:
         raise RuntimeError("import_unconfirmed")
 
@@ -369,9 +391,12 @@ def read_cash_account(settings: Settings, token: str, account_id: str) -> dict[s
             headers={"Authorization": f"Bearer {token}"},
             timeout=(10, 60), allow_redirects=False,
         )
+        _check_auth_status(response)
         if not 200 <= response.status_code < 300:
             raise RuntimeError("cash_unavailable")
         body: object = json.loads(response.content, parse_float=Decimal)
+    except (requests.ConnectionError, requests.Timeout):
+        raise GhostfolioAccessError("ghostfolio_unreachable") from None
     except (requests.RequestException, ValueError, UnicodeError):
         raise RuntimeError("cash_unavailable") from None
     if (not isinstance(body, dict) or body.get("id") != account_id or body.get("currency") != "EUR"
@@ -406,9 +431,14 @@ def update_cash_balance(settings: Settings, token: str, account_id: str, balance
         )
     except requests.RequestException:
         raise RuntimeError("cash_unavailable") from None
+    _check_auth_status(response)
     if not 200 <= response.status_code < 300:
         raise RuntimeError("cash_unavailable")
-    if read_cash_account(settings, token, account_id)["balance"] != balance:
+    try:
+        confirmed = read_cash_account(settings, token, account_id)
+    except GhostfolioAccessError:
+        raise RuntimeError("cash_unavailable") from None
+    if confirmed["balance"] != balance:
         raise RuntimeError("cash_unavailable")
     return "updated"
 
@@ -421,8 +451,11 @@ def find_account(settings: Settings, token: str) -> str:
             timeout=(10, 120),
             allow_redirects=False,
         )
+    except (requests.ConnectionError, requests.Timeout):
+        raise GhostfolioAccessError("ghostfolio_unreachable") from None
     except requests.RequestException:
         raise RuntimeError("invalid_configuration Ghostfolio accounts") from None
+    _check_auth_status(response)
     if not 200 <= response.status_code < 300:
         raise RuntimeError(f"invalid_configuration HTTP {response.status_code}")
     try:

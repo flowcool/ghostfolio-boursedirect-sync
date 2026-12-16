@@ -1332,14 +1332,19 @@ def _process_review(state: ReviewState, config: dict[str, Any], events: dict[str
         state["journal"]["entries"][request_key] = entry
         publish_journal(state)
         assert_unchanged(state)
+        access_error = None
         try:
             ghostfolio.update_reviewed_activity(config["_settings"], config["_token"], payload)
+        except ghostfolio.GhostfolioAccessError as exc:
+            access_error = exc
         except RuntimeError:
             # A rejected status is still not proof that the destination is unchanged.
             log.error("Review request for account %s activity %s needs readback", account, row["id"])
         executed += 1
         matched, _ = recovery_read(config, entry)
         if not matched:
+            if access_error is not None:
+                raise access_error
             blocked.add(account)
             break
         entry["status"] = "confirmed"

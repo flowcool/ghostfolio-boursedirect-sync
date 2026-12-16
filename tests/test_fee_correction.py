@@ -113,13 +113,16 @@ def test_review_update_sends_exact_decimals_once(monkeypatch, note):
     assert put.call_args.kwargs["allow_redirects"] is False
 
 
-def test_review_update_timeout_never_resends(monkeypatch):
+@pytest.mark.parametrize(("status", "code"), [
+    (None, "import_unconfirmed"), (401, "ghostfolio_auth_failed HTTP 401"),
+])
+def test_review_update_failure_never_resends(monkeypatch, status, code):
     payload = {"id": "activity-1", "accountId": "account-1", "currency": "EUR",
                "date": "2026-01-02T00:00:00Z", "type": "BUY", "comment": "Manual note",
                "symbol": "EXAMPLE.PA", "dataSource": "YAHOO", "quantity": Decimal("4"),
                "unitPrice": Decimal("25"), "fee": Decimal("1.30"), "tags": []}
-    put = Mock(side_effect=requests.Timeout())
+    put = Mock(side_effect=requests.Timeout()) if status is None else Mock(return_value=Mock(status_code=status))
     monkeypatch.setattr(requests, "put", put)
-    with pytest.raises(RuntimeError, match="^import_unconfirmed$"):
+    with pytest.raises(RuntimeError, match=f"^{code}$"):
         ghostfolio.update_reviewed_activity(settings(), "token", payload)
     put.assert_called_once()

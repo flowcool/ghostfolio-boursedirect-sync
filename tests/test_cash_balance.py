@@ -124,9 +124,9 @@ def test_invalid_account_blocks_cash_only(settings, monkeypatch, change):
     put.assert_not_called()
 
 
-@pytest.mark.parametrize("failure", ["timeout", "redirect", "http", "readback", "read_timeout", "bad_json"])
+@pytest.mark.parametrize("failure", ["before_write", "timeout", "redirect", "http", "readback", "read_timeout", "bad_json"])
 def test_cash_uncertainty_never_resends(settings, monkeypatch, failure):
-    before = account_response()
+    before = requests.Timeout("private") if failure == "before_write" else account_response()
     after = account_response("228.67") if failure == "readback" else account_response("228.66")
     if failure == "bad_json":
         after = Mock(status_code=200, content=b"private invalid response")
@@ -135,10 +135,11 @@ def test_cash_uncertainty_never_resends(settings, monkeypatch, failure):
                return_value=Mock(status_code=302 if failure == "redirect" else 500 if failure == "http" else 200))
     monkeypatch.setattr(requests, "get", get)
     monkeypatch.setattr(requests, "put", put)
-    with pytest.raises(RuntimeError, match="^cash_unavailable$"):
+    code = "ghostfolio_unreachable" if failure == "before_write" else "cash_unavailable"
+    with pytest.raises(RuntimeError, match=f"^{code}$"):
         ghostfolio.update_cash_balance(replace(settings, dry_run=False), "token", "target", Decimal("228.66"))
-    assert put.call_count == 1
-    assert get.call_count == (1 if failure in ("timeout", "redirect", "http") else 2)
+    assert put.call_count == (0 if failure == "before_write" else 1)
+    assert get.call_count == (1 if failure in ("before_write", "timeout", "redirect", "http") else 2)
 
 
 @pytest.mark.parametrize("case", ["missing", "broken_chain", "other", "only", "failed_write"])
