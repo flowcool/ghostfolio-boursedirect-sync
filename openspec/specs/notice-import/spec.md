@@ -276,7 +276,7 @@ Report `success`, `success with user action required`, or `failure` at INFO/WARN
 
 | Exit | Codes |
 | --- | --- |
-| 0, action | `review_approval`, `review_evidence`, `coverage_gap`, `position_mismatch`, `coverage_unverifiable`, `cash_unavailable` |
+| 0, action | `review_approval`, `review_evidence`, `coverage_gap`, `position_mismatch`, `coverage_unverifiable`, `cash_unavailable`, `capital_repayment_review` |
 | 0, information | `custody_fee_ignored`, `brokerage_zero_inferred` |
 | 1, failure | `invalid_configuration`, `invalid_mapping`, `paperless_auth_failed`, `paperless_unreachable`, `source_field_missing`, `notice_unreadable`, `amount_check_failed`, `activities_unavailable`, `unresolved_security`, `owned_activity_conflict`, `possible_duplicate`, `invalid_identity`, `sell_exceeds_holding`, `share_count_change`, `unknown_operation`, `future_activity`, `import_unconfirmed`, `ghostfolio_auth_failed`, `ttf_attribution_failed`, `ghostfolio_unreachable`, `unhandled_error`, `review_unavailable`, `notice_source_unavailable` |
 
