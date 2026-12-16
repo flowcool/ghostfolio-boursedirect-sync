@@ -111,15 +111,20 @@ your own project. This project: `ghostfolio-boursedirect-sync`.
   tests (Florent 2026-12-16, infra-n8d8n.9).
 - **Review:** Pullfrog is the only reviewer. No pre-PR review subagents.
   Apply `security-review` when its trigger matches the change.
-  Before every code merge, wait for Pullfrog's complete review of the latest
-  head. Read its general review body and all comment threads. Address each
+  Require Pullfrog's complete review of the final head for code PRs.
+  Renovate PRs with only commits from `renovate[bot]` skip Pullfrog and
+  CodeRabbit and merge on green CI via `pr-ship`. If a Renovate PR contains
+  any other commit, or GitHub cannot verify the full list, require Pullfrog
+  review of the final head before running `pr-ship`. The lab proof still
+  applies to base-image and major-dependency changes.
+  For required reviews, read the general review body and all comment threads. Address each
   remark, including cleanup outside inline threads. Record the outcome and
   reviewed SHA. A green status alone is insufficient. After a new commit,
   repeat this review gate before running `pr-ship`.
 - **Git:** one branch and one PR per change. Sub-items (beads), steps and review
   fixes are commits in that PR; never open separate or stacked PRs for them.
-  Merge when CI is green and Pullfrog
-  finished its review of the head commit, or on Florent's explicit go. A PR that
+  Merge when CI is green and the applicable review is complete, or on
+  Florent's explicit go. A PR that
   changes only `openspec/`, `docs/` or `*.md` runs only local-link and whitespace checks.
   Do not run application tests, image builds or scans, dependency review or CodeQL
   for such a PR. Code PRs retain those checks and the current CodeQL error and
