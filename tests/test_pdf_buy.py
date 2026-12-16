@@ -479,9 +479,8 @@ def test_import_confirmation_handles_uncertain_results(settings, monkeypatch, ou
         ghostfolio.import_activities(settings, "offline", [activity])
         sleep.assert_called_once_with(5)
     else:
-        codes = {"failed_read": "ghostfolio_unreachable", "unconfirmed_timeout": "ghostfolio_unreachable",
-                 "rejected": "ghostfolio_auth_failed HTTP 403"}
-        with pytest.raises(RuntimeError, match=f"^{codes.get(outcome, 'import_unconfirmed')}$"):
+        code = "ghostfolio_auth_failed HTTP 403" if outcome == "rejected" else "import_unconfirmed"
+        with pytest.raises(RuntimeError, match=f"^{code}$"):
             ghostfolio.import_activities(settings, "offline", [activity])
     post.assert_called_once()
     get.assert_called_once()

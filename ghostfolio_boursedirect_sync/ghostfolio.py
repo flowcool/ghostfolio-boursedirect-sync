@@ -332,9 +332,6 @@ def import_activities(settings: Settings, token: str, activities: Sequence[Activ
     except GhostfolioAccessError as exc:
         access_error = exc
         uncertain = True
-    except (requests.ConnectionError, requests.Timeout):
-        access_error = GhostfolioAccessError("ghostfolio_unreachable")
-        uncertain = True
     except requests.RequestException:
         uncertain = True
     # Only an uncertain POST gets a delayed confirmation read. Never resend.
@@ -342,8 +339,6 @@ def import_activities(settings: Settings, token: str, activities: Sequence[Activ
         time.sleep(5)
     try:
         confirmed = read_activities(settings, token)
-    except GhostfolioAccessError:
-        raise
     except RuntimeError:
         raise (access_error or RuntimeError("import_unconfirmed")) from None
     for activity in rows:
@@ -381,8 +376,6 @@ def update_reviewed_activity(settings: Settings, token: str, payload: dict[str, 
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
             data=encoded, timeout=(10, 120), allow_redirects=False,
         )
-    except (requests.ConnectionError, requests.Timeout):
-        raise GhostfolioAccessError("ghostfolio_unreachable") from None
     except requests.RequestException:
         raise RuntimeError("import_unconfirmed") from None
     _check_auth_status(response)
@@ -436,14 +429,16 @@ def update_cash_balance(settings: Settings, token: str, account_id: str, balance
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
             data=decimal_json(payload), timeout=(10, 30), allow_redirects=False,
         )
-    except (requests.ConnectionError, requests.Timeout):
-        raise GhostfolioAccessError("ghostfolio_unreachable") from None
     except requests.RequestException:
         raise RuntimeError("cash_unavailable") from None
     _check_auth_status(response)
     if not 200 <= response.status_code < 300:
         raise RuntimeError("cash_unavailable")
-    if read_cash_account(settings, token, account_id)["balance"] != balance:
+    try:
+        confirmed = read_cash_account(settings, token, account_id)
+    except GhostfolioAccessError:
+        raise RuntimeError("cash_unavailable") from None
+    if confirmed["balance"] != balance:
         raise RuntimeError("cash_unavailable")
     return "updated"
 

@@ -114,9 +114,9 @@ def test_review_update_sends_exact_decimals_once(monkeypatch, note):
 
 
 @pytest.mark.parametrize(("status", "code"), [
-    (None, "ghostfolio_unreachable"), (401, "ghostfolio_auth_failed HTTP 401"),
+    (None, "import_unconfirmed"), (401, "ghostfolio_auth_failed HTTP 401"),
 ])
-def test_review_update_access_failure_never_resends(monkeypatch, status, code):
+def test_review_update_failure_never_resends(monkeypatch, status, code):
     payload = {"id": "activity-1", "accountId": "account-1", "currency": "EUR",
                "date": "2026-01-02T00:00:00Z", "type": "BUY", "comment": "Manual note",
                "symbol": "EXAMPLE.PA", "dataSource": "YAHOO", "quantity": Decimal("4"),
