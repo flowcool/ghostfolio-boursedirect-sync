@@ -87,7 +87,9 @@ def verify_qualified_index(raw, image_digest, record, tag):
     """Bind the bundle to the exact index already checked by promotion."""
     if (not IMAGE_DIGEST.fullmatch(image_digest)
             or "sha256:" + hashlib.sha256(raw).hexdigest() != image_digest
-            or record.get("digest") != image_digest or record.get("tag") != tag
+            or record.get("digest") != image_digest
+            or not (record.get("tag") == tag
+                    or str(record.get("rc_tag", "")).startswith(tag + "-rc."))
             or record.get("repository") != "flowcool/ghostfolio-boursedirect-sync"):
         raise ValueError("qualified index identity differs")
     index = json.loads(raw)

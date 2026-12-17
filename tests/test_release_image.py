@@ -194,3 +194,20 @@ def test_release_identity_refuses_ambiguous_and_legacy_mixed():
     config['config']['Env'].append('APP_REVISION=' + A)
     with pytest.raises(RuntimeError):
         release_image.verify_image_identity(config, 'v3.0.0-rc.2', A, 'o/r', 'amd64', allow_legacy=True)
+
+
+def test_highest_candidate_source_picks_the_highest_rc():
+    resolve = {"v3.0.0": A, "v3.0.0-rc.2": A, "v3.0.0-rc.10": A}.__getitem__
+    assert release_image.highest_candidate_source(
+        "v3.0.0", ["v3.0.0-rc.2", "v3.0.0-rc.10", "v3.0.0-beta.1"], resolve) == "v3.0.0-rc.10"
+
+
+def test_highest_candidate_source_without_rc_means_n0():
+    assert release_image.highest_candidate_source("v3.0.0", ["v3.0.1-rc.1"], lambda name: A) is None
+    assert release_image.highest_candidate_source("v3.0.0-rc.1", [], lambda name: A) is None
+
+
+def test_highest_candidate_source_refuses_a_different_commit():
+    resolve = {"v3.0.0": B, "v3.0.0-rc.1": A}.__getitem__
+    with pytest.raises(RuntimeError, match="differs"):
+        release_image.highest_candidate_source("v3.0.0", ["v3.0.0-rc.1"], resolve)

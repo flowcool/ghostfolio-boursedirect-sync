@@ -1,6 +1,7 @@
-# Adapted from IBKR 9716103 release-image.yml:240-277.
-# Publishing the prepared stable GitHub release is a separate operator GO.
-name: Publish qualified release image
+# Runs on release publication: RC prerelease -> native build and signature; stable -> promote the exact
+# qualified RC digest, or build natively when every change is release-tier:n0 (no RC, no lab).
+# The shared Infra release runner (scripts/ghostfolio/release_run.py) creates both releases.
+name: Publish release image
 on:
   release:
     types: [published]
@@ -17,8 +18,258 @@ jobs:
       security-events: write
   dependency-review:
     uses: ./.github/workflows/dependency-review.yml
-  promote:
+  preflight:
     needs: [codeql, dependency-review]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+      app_version: ${{ steps.release.outputs.app_version }}
+      revision: ${{ steps.release.outputs.revision }}
+      candidate: ${{ steps.plan.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.3"
+      - run: pip install -r requirements.txt
+      - id: release
+        run: python scripts/release_image.py --registry-login
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Log in to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: steps.release.outputs.prerelease == 'false' && env.DOCKERHUB_TOKEN != ''
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.release.outputs.prerelease == 'false'
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: steps.release.outputs.prerelease == 'false'
+      - name: Verify qualified candidate, or the n0 rule, before stable publication
+        id: plan
+        if: steps.release.outputs.prerelease == 'false'
+        run: python scripts/promote_release_image.py --plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check the exact source before building
+        if: steps.release.outputs.prerelease == 'true' || steps.plan.outputs.candidate == ''
+        run: |
+          pip install -r requirements-dev.txt
+          pip install --no-deps .
+          python -m ruff check ghostfolio_boursedirect_sync
+          python -m mypy --strict ghostfolio_boursedirect_sync
+          python -m pytest tests -q
+          pip-audit
+
+  native-image:
+    needs: preflight
+    if: needs.preflight.outputs.prerelease == 'true' || needs.preflight.outputs.candidate == ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-26.04, arch: amd64}
+          - {runner: ubuntu-26.04-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+      RELEASE_APP_VERSION: ${{ needs.preflight.outputs.app_version }}
+      RELEASE_REVISION: ${{ needs.preflight.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.3"
+      - run: pip install -r requirements.txt
+      - name: Log in to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: env.DOCKERHUB_TOKEN != ''
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Generate OCI metadata from the validated release identity
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          tags: type=raw,value=${{ env.RELEASE_APP_VERSION }}
+          flavor: latest=false
+      - name: Fix build timestamps to the release commit
+        run: echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build once by digest, with SBOM and provenance; no stable tag
+        id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          sbom: true
+          provenance: mode=max
+          build-args: |
+            APP_VERSION=${{ env.RELEASE_APP_VERSION }}
+            APP_REVISION=${{ env.RELEASE_REVISION }}
+            SOURCE_DATE_EPOCH=${{ env.SOURCE_DATE_EPOCH }}
+          labels: |
+            ${{ steps.meta.outputs.labels }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.RELEASE_REVISION }}
+            org.opencontainers.image.version=${{ env.RELEASE_APP_VERSION }}
+      - name: Load the exact native candidate for isolated checks
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          docker pull --platform linux/${{ matrix.arch }} "$IMAGE@$IMAGE_DIGEST"
+          docker tag "$IMAGE@$IMAGE_DIGEST" bd-release:check
+      - name: Gate fixable high and critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: bd-release:check
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          skip-files: /usr/local/bin/supercronic
+          trivyignores: .trivyignore
+      - name: Advisory scan including scheduler
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: bd-release:check
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Check isolated read-only runtime modes and container logs
+        run: bash scripts/smoke-connector-image.sh bd-release:check
+      - name: Verify publication uses the validated image configuration
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          python scripts/verify_release_image.py --image "$IMAGE" --digest "$IMAGE_DIGEST" --arch "$ARCH"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.arch }}
+          path: digests/*.txt
+          if-no-files-found: error
+
+  manifest:
+    needs: [preflight, native-image]
+    if: needs.preflight.outputs.prerelease == 'true' || needs.preflight.outputs.candidate == ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.3"
+      - run: pip install -r requirements.txt
+      - name: Log in to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: env.DOCKERHUB_TOKEN != ''
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: digests
+          pattern: digest-*
+          merge-multiple: true
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Recheck single-publication version guard
+        run: python scripts/release_image.py --registry
+      - name: Assemble version manifest and verify both checked architectures
+        run: python scripts/verify_release_image.py --image "$IMAGE" --assemble "$RELEASE_VERSION"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the verified manifest keylessly and check the signature
+        run: |
+          digest=$(cat release-manifest-digest.txt)
+          # Retry signing in this step only. A failed job must not be rerun.
+          for attempt in 1 2 3; do
+            cosign sign --yes "$IMAGE@$digest" && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep $((attempt * 20))
+          done
+          cosign verify \
+            --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$IMAGE@$digest" > /dev/null
+          echo "Signed and verified $RELEASE_TAG ($digest)"
+      - name: Point latest at an n0 stable release (RC-less) and read back
+        if: needs.preflight.outputs.prerelease == 'false'
+        run: |
+          digest=$(cat release-manifest-digest.txt)
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [ "$current" = "$RELEASE_TAG" ]; then
+            docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$digest"
+            raw=$(docker buildx imagetools inspect --raw "$IMAGE:latest" | sha256sum | cut -d' ' -f1)
+            test "sha256:$raw" = "$digest"
+          else
+            echo "Skip latest: publication is not the current stable release"
+          fi
+      - name: Attach the operator bundle to the stable release and read it back
+        if: needs.preflight.outputs.prerelease == 'false'
+        run: bash scripts/attach_release_bundle.sh "$RELEASE_TAG" "$(cat release-manifest-digest.txt)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: release-manifest
+          path: |
+            release-manifest.json
+            release-manifest-digest.txt
+          if-no-files-found: warn
+
+  promote-qualified-rc:
+    needs: preflight
+    if: needs.preflight.outputs.prerelease == 'false' && needs.preflight.outputs.candidate != ''
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
@@ -50,31 +301,14 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Check exact tag, main ancestry and authenticated version absence
-        run: python scripts/release_image.py --registry-login --registry
-      - name: Verify the frozen digest-pinned operator bundle
+      - name: Verify qualification and signature, copy exact RC index and read back tags
+        run: python scripts/promote_release_image.py --publish
+      - name: Attach the operator bundle to the stable release and read it back
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
-          python scripts/promote_release_image.py --plan
-          digest=$(python -c 'import json; print(json.load(open("release-qualification.json"))["digest"])')
-          docker buildx imagetools inspect --raw "ghcr.io/$GITHUB_REPOSITORY@$digest" > release-manifest.json
-          python scripts/release_package.py --tag "$RELEASE_TAG" --output-dir dist \
-            --image-digest "$digest" \
-            --image-manifest release-manifest.json --qualification release-qualification.json \
-            --release-notes release-notes.md
-          # Immutable releases already contain every asset from the draft.
-          # Compare deterministic bytes. Never replace or append published assets.
-          gh release download "$RELEASE_TAG" --dir published \
-            --pattern '*.tar.gz' --pattern SHA256SUMS --pattern IMAGE_DIGEST
-          cmp dist/SHA256SUMS published/SHA256SUMS
-          cmp dist/IMAGE_DIGEST published/IMAGE_DIGEST
-          for archive in dist/*.tar.gz; do
-            cmp "$archive" "published/$(basename "$archive")"
-          done
-          (cd published && sha256sum -c SHA256SUMS)
-      - name: Verify lab qualification, signature and source; promote exact bytes
-        run: python scripts/promote_release_image.py --publish
+          digest=$(cat release-manifest-digest.txt)
+          bash scripts/attach_release_bundle.sh "$RELEASE_TAG" "$digest" release-qualification.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

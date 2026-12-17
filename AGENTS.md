@@ -201,8 +201,9 @@ voice, no internal jargon.
 
 ## Durable work state
 
-- [v2.3.4 is released](https://github.com/flowcool/ghostfolio-boursedirect-sync/releases/tag/v2.3.4).
-  It adds the Prosus capital repayment import and updates Debian OpenSSL.
+- [v2.5.1 is released](https://github.com/flowcool/ghostfolio-boursedirect-sync/releases/tag/v2.5.1)
+  and is the live production version (2026-12-17). Releases run through the shared Infra
+  release runner; see [releasing](docs/operations/releasing.md).
 - Current behavior is in [notice-import](openspec/specs/notice-import/spec.md)
   and [connector-runtime](openspec/specs/connector-runtime/spec.md).
   Completed changes under `openspec/changes/archive/` are history.

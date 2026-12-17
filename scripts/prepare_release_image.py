@@ -1,4 +1,6 @@
-"""Prepare one native candidate per architecture; never write a stable image tag.
+"""SUPERSEDED by the shared Infra release runner (docs/operations/releasing.md); no workflow calls it.
+
+Prepare one native candidate per architecture; never write a stable image tag.
 
 Adapted from IBKR 9716103 release_image.py and release-image.yml:79-158.
 BD builds once before lab qualification. Candidate publication is by digest.
