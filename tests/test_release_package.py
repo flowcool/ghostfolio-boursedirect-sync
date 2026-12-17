@@ -282,6 +282,10 @@ def test_multiarch_bundle_uses_exact_qualified_index_and_public_notes(tmp_path):
     package.verify_qualified_index(raw, digest, record, "v1.0.0")
     with pytest.raises(ValueError):
         package.verify_qualified_index(raw + b"\n", digest, record, "v1.0.0")
+    rc_record = {key: value for key, value in record.items() if key != "tag"} | {"rc_tag": "v1.0.0-rc.3"}
+    package.verify_qualified_index(raw, digest, rc_record, "v1.0.0")
+    with pytest.raises(ValueError):
+        package.verify_qualified_index(raw, digest, {**rc_record, "rc_tag": "v1.0.1-rc.1"}, "v1.0.0")
     changed = {**record, "native": {**native, "arm64": "sha256:" + "d" * 64}}
     with pytest.raises(ValueError):
         package.verify_qualified_index(raw, digest, changed, "v1.0.0")

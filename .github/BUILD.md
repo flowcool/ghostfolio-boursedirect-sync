@@ -5,7 +5,7 @@
 Every pull request checks documentation links and whitespace. Code changes also
 run the versioned offline Python suite. The container workflow builds,
 smoke-checks and scans the native AMD64 image without publishing it. Both native
-architectures are built and scanned during candidate preparation. This defers
+architectures are built and scanned in the RC release workflow. This defers
 ARM64-specific failures, including the Supercronic checksum, to that gate.
 Set the `DOCKERHUB_USERNAME` repository variable and the `DOCKERHUB_TOKEN` Actions secret to log in before Buildx setup and reduce pull rate-limit failures. Dependabot PRs use anonymous pulls unless you also set a `DOCKERHUB_TOKEN` Dependabot secret.
 
@@ -68,33 +68,28 @@ npx --yes --package renovate -- renovate-config-validator --strict
 
 ## Qualified release
 
-`Prepare release candidate image` runs manually on `main`. Both security
-workflows must pass on its exact source before preparation starts. It uploads
-native AMD64 and ARM64 candidates by digest. It scans and smoke-checks those exact
-images, then assembles and signs their index. Each native candidate builds once.
-No stable version or `latest` changes during preparation.
+The shared Infra release runner creates each GitHub release. `release-image.yml`
+runs on each published release, after both security workflows pass on its source.
 
-After both Infra labs qualify that exact index and end stopped, attach the
-bounded `lab-qualification.json` to a prepared stable GitHub release. Require
-operator approval before publishing. A tag push alone does not publish.
-The release workflow runs both security workflows on the release source before
-promotion. It verifies the signature, source, native identity and both lab
-receipts. It copies the exact index to `X.Y.Z` and reads back its digest.
-It updates and verifies `latest` only for the current stable release.
-No RC channel or rebuild is required. A failed publication stops for inspection.
+- RC prerelease `vX.Y.Z-rc.N`: it builds native AMD64 and ARM64 images by digest
+  once, scans and smoke-checks them, assembles the index, signs it with this
+  workflow identity and reads it back. It writes no stable version and no `latest`.
+- Stable `vX.Y.Z` with an RC: it verifies the `lab-qualification.json` asset of the
+  highest RC, the signature, source and native identity. It copies the exact RC
+  index to `X.Y.Z` and reads back its digest. It never rebuilds. It updates and
+  verifies `latest` only for the current stable release.
+- Stable `vX.Y.Z` without an RC (n0): the workflow requires every change since the
+  previous stable release to be a merged PR with only `release-tier:n0`. It builds,
+  signs and publishes natively, then updates `latest` with a readback.
 
-The manual draft workflow prepares the digest-pinned operator archive,
-`IMAGE_DIGEST` and `SHA256SUMS` before publication. It uses the draft API notes
-and the same Ubuntu/Python package toolchain as publication. It verifies the
-index and both native digests against the qualification record and compares
-all downloaded asset bytes. The publication workflow regenerates and compares
-the frozen assets before image promotion. Published immutable assets are never
-added, replaced or deleted. Source Compose retains its local
-build; bundled Compose uses the qualified image. The archive includes public
-configuration examples and tracked docs, plus the public GitHub release notes.
-It excludes application source, build context and private files.
-See the [release procedure](../docs/operations/releasing.md) for candidate
-failure recovery, registry visibility and the operator checklist.
+After promotion, the workflow builds the digest-pinned operator archive,
+`IMAGE_DIGEST` and `SHA256SUMS` from the exact index and the public release notes.
+It attaches them once and compares the downloaded bytes. It refuses to replace
+assets. Source Compose retains its local build; bundled Compose uses the
+qualified image. The archive includes public configuration examples and tracked
+docs, plus the public GitHub release notes. It excludes application source,
+build context and private files. A failed publication stops for inspection.
+See the [release procedure](../docs/operations/releasing.md).
 
 ## Release notes and automation
 

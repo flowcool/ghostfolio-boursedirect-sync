@@ -1,7 +1,7 @@
-"""Promote an exact qualified image; no build and no mandatory RC channel.
+"""Promote the highest qualified RC index without changing its bytes; build natively only for n0.
 
-Adapted from IBKR 9716103 scripts/promote_release_image.py:20-158.
-The stable release holds the qualification asset instead of a preceding RC.
+The shared Infra release runner creates the RC prerelease and the stable release. This script runs
+inside the release workflow. Qualification is the schema-1 record the runner uploads to the RC.
 """
 import argparse
 import hashlib
@@ -12,7 +12,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from release_image import release_metadata, verify_image_identity
+from release_image import (
+    STABLE_TAG,
+    highest_candidate_source,
+    release_identity,
+    release_metadata,
+    verify_image_identity,
+)
 from verify_release_image import native_manifest_digest
 
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -28,14 +34,14 @@ def unique_object(pairs):
 
 
 def output(*args):
-    return subprocess.check_output(args, timeout=90)
+    return subprocess.check_output(args, timeout=90, stderr=subprocess.DEVNULL)
 
 
-def qualification(record, repository, tag, commit):
+def qualification(record, repository, candidate, commit):
     if (not isinstance(record, dict) or set(record) != {
-            "schema", "repository", "tag", "commit", "digest", "native", "labs"}
+            "schema", "repository", "rc_tag", "commit", "digest", "native", "labs"}
             or type(record["schema"]) is not int or record["schema"] != 1
-            or record["repository"] != repository or record["tag"] != tag
+            or record["repository"] != repository or record["rc_tag"] != candidate
             or record["commit"] != commit
             or not isinstance(record["digest"], str) or not DIGEST.fullmatch(record["digest"])):
         raise RuntimeError("Qualification identity mismatch")
@@ -57,34 +63,86 @@ def qualification(record, repository, tag, commit):
 
 
 def plan():
+    """None for an RC prerelease; (tag, version, candidate, record) for stable; candidate None means n0."""
     if os.environ.get("GITHUB_EVENT_NAME") != "release":
         raise RuntimeError("A release publication event is required")
     tag, version = release_metadata(json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()))
     if "-" in version:
-        raise RuntimeError("Stable release publication is required")
+        return None
     repository = os.environ["GITHUB_REPOSITORY"].lower()
     if not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", repository):
         raise RuntimeError("Invalid repository")
     commit = output("git", "rev-parse", "HEAD").decode().strip()
+    release_identity(tag, commit)
+    subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", "origin/main"],
+                   check=True, timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def resolve(name):
+        return output("git", "rev-parse", name + "^{commit}").decode().strip()
+    if resolve(tag) != commit:
+        raise RuntimeError("Release checkout does not match tag")
     release = json.loads(output("gh", "api", f"repos/{repository}/releases/tags/{tag}"))
     if (release.get("draft") is not False or release.get("prerelease") is not False
             or release.get("tag_name") != tag or not release.get("published_at")):
         raise RuntimeError("Published stable release required")
+    notes = release.get("body")
+    if not isinstance(notes, str) or not notes.strip() or len(notes.encode()) > 131072:
+        raise RuntimeError("Bounded public release notes are required")
+    tags = output("git", "tag", "--list", tag + "-rc.*").decode().splitlines()
+    candidate = highest_candidate_source(tag, tags, resolve)
+    record = None
+    if candidate is None:
+        # n0 release: no RC, no lab. Allowed only when every change since the previous stable is n0.
+        require_n0_only(repository, tag)
+    else:
+        record = candidate_qualification(repository, candidate, commit)
+    Path("release-notes.md").write_text(notes, encoding="utf-8")
+    if record is not None:
+        Path("release-qualification.json").write_text(json.dumps(record, indent=2) + "\n")
+    return tag, version, candidate, record
+
+
+def require_n0_only(repository, tag):
+    """Fail closed unless every commit since the previous stable belongs to merged PRs labelled only release-tier:n0."""
+    def key(name):
+        return tuple(int(part) for part in name[1:].split("."))
+    stables = [name for name in output("git", "tag", "--list", "v*").decode().splitlines()
+               if STABLE_TAG.fullmatch(name) and key(name) < key(tag)]
+    if not stables:
+        raise RuntimeError("An n0 release needs a previous stable release")
+    commits = output("git", "rev-list", max(stables, key=key) + ".." + tag).decode().split()
+    if not commits:
+        raise RuntimeError("An n0 release needs changes since the previous stable release")
+    seen = set()
+    for commit in commits:
+        pulls = json.loads(output("gh", "api", f"repos/{repository}/commits/{commit}/pulls"))
+        if not isinstance(pulls, list) or not pulls:
+            raise RuntimeError("An n0 release requires every commit to belong to a pull request")
+        for pull in pulls:
+            if pull["number"] in seen:
+                continue
+            tiers = [label["name"] for label in pull.get("labels", [])
+                     if label.get("name", "").startswith("release-tier:")]
+            if not pull.get("merged_at") or tiers != ["release-tier:n0"]:
+                raise RuntimeError(f"PR #{pull['number']} is not a merged release-tier:n0 PR; use an RC")
+            seen.add(pull["number"])
+
+
+def candidate_qualification(repository, candidate, commit):
+    release = json.loads(output("gh", "api", f"repos/{repository}/releases/tags/{candidate}"))
+    if (release.get("draft") is not False or release.get("prerelease") is not True
+            or release.get("tag_name") != candidate or not release.get("published_at")):
+        raise RuntimeError("Published RC prerelease required")
     assets = [a for a in release.get("assets", []) if a.get("name") == "lab-qualification.json"]
     if (len(assets) != 1 or type(assets[0].get("id")) is not int
-            or assets[0].get("state") != "uploaded" or not 0 < assets[0].get("size", 0) <= 16384):
+            or assets[0].get("state") != "uploaded" or type(assets[0].get("size")) is not int
+            or not 0 < assets[0]["size"] <= 16384):
         raise RuntimeError("One bounded lab-qualification.json asset is required")
     data = output("gh", "api", "-H", "Accept: application/octet-stream",
                   f"repos/{repository}/releases/assets/{assets[0]['id']}")
     if len(data) > 16384:
         raise RuntimeError("Qualification record is too large")
-    record = qualification(json.loads(data, object_pairs_hook=unique_object), repository, tag, commit)
-    notes = release.get("body")
-    if not isinstance(notes, str) or not notes.strip() or len(notes.encode()) > 131072:
-        raise RuntimeError("Bounded public release notes are required")
-    Path("release-notes.md").write_text(notes, encoding="utf-8")
-    Path("release-qualification.json").write_text(json.dumps(record, indent=2) + "\n")
-    return tag, version, record
+    return qualification(json.loads(data, object_pairs_hook=unique_object), repository, candidate, commit)
 
 
 def same_digest(reference, expected):
@@ -94,17 +152,19 @@ def same_digest(reference, expected):
     return raw
 
 
-def promote(selected, progress):
-    tag, version, record = selected
+def promote(selected, progress, verify_only=False):
+    tag, version, candidate, record = selected
     image = "ghcr.io/" + record["repository"]
     source = image + "@" + record["digest"]
     progress["phase"] = "signature verification"
+    # The RC was signed by this workflow at the RC tag. Verify before any write.
     subprocess.run(["cosign", "verify", "--certificate-identity",
-        f"https://github.com/{record['repository']}/.github/workflows/prepare-release-image.yml@refs/heads/main",
+        f"https://github.com/{record['repository']}/.github/workflows/release-image.yml@refs/tags/{candidate}",
         "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", source],
-        check=True, stdout=subprocess.DEVNULL, timeout=120)
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
     progress["phase"] = "qualified index and native identity verification"
     raw = same_digest(source, record["digest"])
+    same_digest(image + ":" + candidate[1:], record["digest"])
     index = json.loads(raw)
     for arch in ("amd64", "arm64"):
         digest = native_manifest_digest(index, arch)
@@ -112,7 +172,9 @@ def promote(selected, progress):
             raise RuntimeError("Native manifest mismatch")
         config = json.loads(output("docker", "buildx", "imagetools", "inspect",
             "--format", "{{json .Image}}", image + "@" + digest))
-        verify_image_identity(config, tag, record["commit"], record["repository"], arch)
+        verify_image_identity(config, candidate, record["commit"], record["repository"], arch)
+    if verify_only:
+        return raw
     progress["phase"] = "release and qualification recheck"
     subprocess.run([sys.executable, "scripts/release_image.py", "--registry"], check=True, timeout=120)
     if plan() != selected:
@@ -133,22 +195,29 @@ def promote(selected, progress):
         subprocess.run(["docker", "buildx", "imagetools", "create", "--tag", image + ":latest", source],
                        check=True, timeout=120)
         same_digest(image + ":latest", record["digest"])
-    print(f"Verified qualified stable image {image}:{version}@{record['digest']}")
+    print(f"Verified qualified stable image {image}:{version}@{record['digest']} from {candidate}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--plan", action="store_true")
-    mode.add_argument("--publish", action="store_true")
+    mode.add_argument("--plan", action="store_true", help="Read qualification metadata; no registry writes")
+    mode.add_argument("--publish", action="store_true", help="Release workflow only; qualified RC promotion")
     args = parser.parse_args()
     progress = {"phase": "qualification record", "publication_attempted": False}
     try:
         selected = plan()
         if args.publish:
+            if selected is None or selected[2] is None:
+                raise RuntimeError("Qualified RC required")
             promote(selected, progress)
         else:
-            print("Qualified image selected; no registry writes")
+            if selected is not None and selected[2] is not None:
+                promote(selected, progress, verify_only=True)
+            with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+                stream.write("candidate=" + (selected[2] if selected and selected[2] else "") + "\n")
+            print("Qualified RC promotion selected" if selected and selected[2]
+                  else "Native stable (n0) build selected" if selected else "Native candidate build selected")
     except Exception:
         outcome = ("Publication may be partial; inspect evidence and never overwrite the version"
                    if progress["publication_attempted"] else "Promotion refused before publication")

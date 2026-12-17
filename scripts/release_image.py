@@ -72,6 +72,23 @@ def stable_follows_release_candidate(tag, tag_commits, stable_commit):
         raise RuntimeError(f"Stable tag {tag} must point to the commit of {best[1]}")
 
 
+def highest_candidate_source(tag, tags, resolve):
+    """Stable promotion must use the highest numbered candidate's source; none means an n0 build."""
+    if "-" in tag:
+        return None
+    candidates = []
+    for candidate in tags:
+        match = re.fullmatch(re.escape(tag) + r"-rc\.([1-9][0-9]*)", candidate)
+        if match:
+            candidates.append((int(match[1]), candidate))
+    if not candidates:
+        return None
+    candidate = max(candidates)[1]
+    if resolve(tag) != resolve(candidate):
+        raise RuntimeError(f"Stable {tag} differs from highest candidate {candidate}")
+    return candidate
+
+
 def release_candidate_commits(tag):
     """Map each vX.Y.Z-rc.* tag of a stable tag to its commit; the git wrapper for the pure check."""
     names = subprocess.check_output(["git", "tag", "--list", tag + "-rc.*"], text=True, timeout=15).split()
@@ -158,7 +175,9 @@ def main():
             print(f"Authenticated version absence confirmed: {version}")
         phase = "workflow output"
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-            output.write(f"tag={tag}\nversion={version}\napp_version={app_version}\nrevision={revision}\n")
+            prerelease = str(bool(RC_TAG.fullmatch(tag))).lower()
+            output.write(f"tag={tag}\nversion={version}\nprerelease={prerelease}\n"
+                         f"app_version={app_version}\nrevision={revision}\n")
     except Exception:
         raise SystemExit(f"Release preflight failed at {phase}; version publication refused") from None
 

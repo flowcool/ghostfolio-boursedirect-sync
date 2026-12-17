@@ -16,7 +16,7 @@ at release". The shared release runner in Infra executes the gate.
 
 | Tier | Changes | Release gate |
 |---|---|---|
-| `n0` | docs, CI, tests, release tooling | No RC, no lab. |
+| `n0` | docs, CI, tests, release tooling | No RC, no lab. Stable release without the qualification asset. |
 | `n1` | security or base-image patch, reads, timeouts, read retries, logging | RC, then the short regression in both labs on the exact RC digest. |
 | `n2` | financial rules, identity or deduplication, writes, state or journal format, authentication, major runtime or Ghostfolio version | RC, then the full scenarios in both labs. |
 
@@ -25,99 +25,75 @@ and digest updates of Python, base image and scheduler `n1`, major updates `n2`.
 Dependabot security PRs get no label automatically: the agent sets it by hand.
 A lab run before merge is optional feedback. It does not block a merge.
 
-## Prepare and qualify
+## Run a release
 
-Steps 4 and 5 apply to tier n1 and n2. For n1, use the short regression instead of
-the full scenarios. A tier n0 release needs neither. The tier above supersedes
-any earlier statement that every release runs the full scenarios.
+The shared release runner in Infra releases this connector. It is `release_run.py` in
+`scripts/ghostfolio/` of the Infra repository. Its guide is
+`docs/runbooks/ghostfolio-release.md` there. The profile name is `boursedirect`.
+The runner replaces the old manual steps (candidate workflow, hand-made
+qualification file, draft release). Do not run them.
 
-1. Review the final source and require green CI and the completed Pullfrog review.
-2. Run `Prepare release candidate image` on `main` with the intended `vX.Y.Z`.
-   This uploads each native candidate by digest, with SBOM and provenance.
-   It checks native AMD64 and ARM64 runtime and security. It builds each once.
-3. Download the `candidate-image` artifact. It records the exact source commit,
-   signed index digest and both checked native manifest digests.
-4. Use the existing Infra labs to qualify that exact index in empty and golden
-   scenarios. Require at least 150 seconds from each correction confirmation to
-   the next PUT. Require each request-bound background chain to complete within
-   100 seconds. This keeps the 1.5 qualification margin for D=150 seconds.
-   Retain proof and verify that both owned labs are stopped.
-5. Add `labs.empty` and `labs.golden` to `candidate-image.json`. Each entry needs
-   `status: PASS`, `cleanup: stopped` and the retained proof's `evidence_sha256`.
-   Save the result as `lab-qualification.json`. Never reuse another image's proof.
+1. Review the final source. Require green CI and the completed Pullfrog review.
+2. Choose the tier. `--tier auto` takes the highest `release-tier:` label of the PRs
+   merged since the last stable release. A missing or duplicate label means n2.
+   Set `--tier` by hand only to raise it. Never lower it.
+3. Plan (read-only). Give the full SHA of the pinned Infra commit, `--version vX.Y.Z`
+   and the reviewed `--commit`. The runner guide names the option for the Infra SHA:
 
-No RC channel is required. Candidate names use `candidate-X.Y.Z-<full-commit>`.
-A candidate name is immutable. The signing step can retry transient signing
-failures within its original job. If that job fails after index creation, stop.
-Do not rerun it or rebuild automatically. Retain the index and Action logs.
-There is no automatic recovery command. A new candidate needs a new source
-commit and new qualification. An approved manual recovery can reuse retained
-bytes only after exact registry and signature checks.
+       python3 scripts/ghostfolio/release_run.py plan boursedirect --tier auto \
+         <Infra SHA option> --version vX.Y.Z --commit <sha> > plan.json
 
-## Publish on approval
+   Read `tier`, `lab_mode`, `phases` and `tier_basis`. n0 has only the phase `stable`.
+4. Start (live). It needs Florent's GO and an operation reference. It lists the clean
+   Infra and product checkouts and the lab inputs `mapping_file` and `mapping_sha256`:
 
-Prepare a GitHub draft release for the intended `vX.Y.Z`. Its tag must identify
-the exact qualified source commit. Attach only `lab-qualification.json` first.
-Write the final notes and use GitHub's generated changelog with
-`.github/release.yml`. The bundle takes its notes from the draft API body,
-including its exact line endings. Do not edit the draft during preparation.
+       python3 scripts/ghostfolio/release_run.py start plan.json <run-dir> \
+         --approval "<ref>" --plan-sha256 $(sha256sum plan.json | cut -d' ' -f1) \
+         --operation-ref <ref> --product-checkout <dir> <Infra checkout option> <dir> \
+         --product-python <python> --lab-input mapping_file=<path> --lab-input mapping_sha256=<hex>
 
-Run the versioned draft producer from `main`. Set the draft ID and the full
-qualified source commit:
+5. Follow with `status <run-dir>`. After an interruption or a held phase, run
+   `resume <run-dir>`. The runner observes a pending phase first and never resends a write.
+   A failed proof sets the status `held`; do not force it.
 
-```sh
-gh workflow run prepare-release-assets.yml --ref main \
-  -f release_id=DRAFT_ID -f commit=QUALIFIED_40_HEX_COMMIT
-```
+`--reuse reuse.json` carries digest, mode and both lab records of an earlier run. It
+is valid only for the identical RC digest and only when its mode is at least as
+strong as the tier. Never reuse another image's proof.
 
-Require that run to succeed before publication. It checks the qualification,
-source and draft identity. Preparation and publication use the same runner,
-Python version and package script. Preparation reads the notes from the draft API,
-generates the three operator assets, attaches them once, downloads all four
-assets, compares every byte and verifies `SHA256SUMS`. It rechecks the draft
-identity and notes. It makes no registry write and builds no image.
+| Tier | Phases | Lab |
+|---|---|---|
+| n0 | `stable` | none. The workflow builds natively and checks every change is `release-tier:n0`. |
+| n1 | `candidate`, `labs`, `attestation`, `stable` | the harness runs in full (no short mode yet) |
+| n2 | same | full scenarios in both labs |
 
-Keep the run URL and its `prepared-release-assets` artifact. Compare the draft
-ID, commit and body with its `draft-prepared.json` before publication. Keep all
-four assets attached. A failed upload or comparison stops publication; inspect
-its retained proof. Never rerun it blindly or replace an asset. Changing the
-notes requires fresh draft preparation before publication.
-
-Existing `docs/releases/` notes remain historical source documents. The new
-bundle takes its release notes from the public GitHub release body.
-
-Before publication, verify an anonymous pull of the candidate's exact digest.
-A new GHCR package can default to private. Set its visibility to public when
-needed. See [GitHub's registry visibility guidance](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
-
-Publish the draft only after explicit operator approval. A tag push alone runs
-no release publication. `release-image.yml` checks source ancestry, authenticated
-version absence, the bounded qualification record, signature, native manifests
-and runtime/OCI identity. It copies the qualified index to `X.Y.Z`. It changes
-`latest` only when this release is the current stable release. It reads back
-both tags and requires the same exact index digest. It never rebuilds.
+The runner creates the RC prerelease `vX.Y.Z-rc.N`. `release-image.yml` builds, scans,
+signs and pushes the RC. The labs qualify the exact RC digest and both labs end
+stopped. The runner uploads `lab-qualification.json` to the RC. It then creates the
+stable release on the same commit. The workflow promotes the exact qualified digest
+to `X.Y.Z` and `latest`. It never rebuilds. The runner reads back both tags.
+A candidate name is immutable. If the RC build fails after the index exists, stop:
+retain the Action logs. A new RC needs a new source commit and a new qualification.
 
 ## Operator bundle
 
-Before publication, attach the deterministic Compose archive,
-`IMAGE_DIGEST` and `SHA256SUMS` to the draft. The publication workflow regenerates
-them and checks that the published bytes match before it promotes the image.
-It never uploads assets after publication. The archive uses the exact qualified
-multiarch index. It contains public Compose/configuration examples and tracked
-docs.
-It excludes application source, build context and private files. Source Compose
-keeps its local build. Bundled Compose replaces that build with the version and
-digest-pinned image. The archive's release notes come from the public release.
+After promotion the workflow builds the Compose archive, `IMAGE_DIGEST` and
+`SHA256SUMS` from the exact qualified index and the public release body. It attaches
+them once and compares every downloaded byte. It never replaces an asset. The archive
+uses the version and digest-pinned image. It contains public examples and tracked docs.
+It excludes application source, build context and private files. Verify downloaded
+assets with `sha256sum -c SHA256SUMS`.
 
-Before packaging, require the raw index hash and both native manifest digests
-to match the qualification record. The publication workflow verifies the signature
-and native image identities before it writes an image tag. The image tag
-is `X.Y.Z`; the GitHub release tag is `vX.Y.Z`. `SHA256SUMS` covers the archive
-and the separate `IMAGE_DIGEST`. Verify downloaded assets with
-`sha256sum -c SHA256SUMS`. Compare the bundled and separate image references.
+Before the first pull of a new GHCR package, set its visibility to public when
+needed. See [GitHub's registry visibility guidance](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
 
 Never replace published assets or overwrite an existing version tag. A failed
 write or readback stops publication. It can leave a partial release. Inspect
 Action logs and registry state before any recovery. Keep prior images and proof.
 Fix a released defect with a new version. Runtime rollback does not undo
 financial activities. See the [build guarantees](../../.github/BUILD.md).
+
+## Superseded per-repository tools
+
+`scripts/prepare_release_image.py` and the former manual workflows
+`prepare-release-image.yml` and `prepare-release-assets.yml` are superseded by the
+runner. The script remains for history only. No workflow calls it.
