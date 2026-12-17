@@ -42,7 +42,7 @@ def test_qualification_is_bound_to_the_rc():
     lambda r: r.update(digest="bad"),
     lambda r: r["native"].pop("arm64"),
     lambda r: r["native"].update(arm64=r["native"]["amd64"]),
-    lambda r: r["labs"].pop("golden"),
+    lambda r: r["labs"].pop("empty"),
     lambda r: r["labs"]["empty"].update(status="pending"),
     lambda r: r["labs"]["golden"].update(cleanup="running"),
     lambda r: r["labs"]["golden"].update(evidence_sha256="bad"),
