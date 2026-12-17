@@ -84,6 +84,7 @@
     },
     {
       "matchManagers": ["pip_requirements", "dockerfile", "custom.regex"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest", "rollback", "bump"],
       "addLabels": ["release-tier:n1"]
     },
     {
