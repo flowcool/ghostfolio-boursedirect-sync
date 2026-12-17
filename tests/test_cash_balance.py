@@ -60,6 +60,28 @@ def account_response(balance="0.00", **changes):
     return Mock(status_code=200, content=ghostfolio.decimal_json(body).encode())
 
 
+def test_cash_read_recovers_after_three_transport_failures(settings, monkeypatch, caplog):
+    get = Mock(side_effect=[
+        requests.ReadTimeout("private transport detail"),
+        requests.ConnectionError("private transport detail"),
+        requests.ReadTimeout("private transport detail"),
+        account_response("0"),
+    ])
+    put = Mock()
+    sleep = Mock()
+    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(requests, "put", put)
+    monkeypatch.setattr(ghostfolio.time, "sleep", sleep)
+
+    assert ghostfolio.update_cash_balance(replace(settings, dry_run=True), "token", "target",
+                                          Decimal("228.66")) == "simulated"
+    assert [call.kwargs["timeout"] for call in get.call_args_list] == [(10, 120)] * 4
+    assert [call.args[0] for call in sleep.call_args_list] == [1, 2, 4]
+    assert "cash account" in caplog.text
+    assert "private transport detail" not in caplog.text
+    put.assert_not_called()
+
+
 @pytest.mark.parametrize("dry, stored, result, writes", [
     (True, "0", "simulated", 0), (True, "228.66", "unchanged", 0),
     (False, "228.66", "unchanged", 0), (False, "0", "updated", 1)])
@@ -126,20 +148,26 @@ def test_invalid_account_blocks_cash_only(settings, monkeypatch, change):
 
 @pytest.mark.parametrize("failure", ["before_write", "timeout", "redirect", "http", "readback", "read_timeout", "bad_json"])
 def test_cash_uncertainty_never_resends(settings, monkeypatch, failure):
-    before = requests.Timeout("private") if failure == "before_write" else account_response()
     after = account_response("228.67") if failure == "readback" else account_response("228.66")
     if failure == "bad_json":
         after = Mock(status_code=200, content=b"private invalid response")
-    get = Mock(side_effect=[before, requests.Timeout("private") if failure == "read_timeout" else after])
+    failed_reads = [requests.ReadTimeout("private")] * 4
+    reads = failed_reads if failure == "before_write" else [account_response()]
+    if failure == "read_timeout":
+        reads += failed_reads
+    elif failure not in ("before_write", "timeout", "redirect", "http"):
+        reads.append(after)
+    get = Mock(side_effect=reads)
     put = Mock(side_effect=requests.Timeout("private") if failure == "timeout" else None,
                return_value=Mock(status_code=302 if failure == "redirect" else 500 if failure == "http" else 200))
     monkeypatch.setattr(requests, "get", get)
     monkeypatch.setattr(requests, "put", put)
+    monkeypatch.setattr(ghostfolio.time, "sleep", Mock())
     code = "ghostfolio_unreachable" if failure == "before_write" else "cash_unavailable"
     with pytest.raises(RuntimeError, match=f"^{code}$"):
         ghostfolio.update_cash_balance(replace(settings, dry_run=False), "token", "target", Decimal("228.66"))
     assert put.call_count == (0 if failure == "before_write" else 1)
-    assert get.call_count == (1 if failure in ("before_write", "timeout", "redirect", "http") else 2)
+    assert get.call_count == len(reads)
 
 
 @pytest.mark.parametrize("case", ["missing", "broken_chain", "other", "only", "failed_write"])
@@ -342,6 +370,26 @@ def test_uncertain_activity_stops_before_cash(settings, monkeypatch, tmp_path, c
     assert errors == {"import_unconfirmed"}
     assert "Cash phase not attempted: activity phase did not complete" in caplog.text
     update.assert_not_called()
+
+
+def test_cash_transport_failure_identifies_the_phase(settings, monkeypatch, tmp_path, caplog):
+    source, post, _ = folder_cycle(settings, monkeypatch, tmp_path, CASH_BALANCE=1, DRY_RUN=1)
+    (source / "buy.pdf").write_bytes((FIXTURES / "pdf_buy.txt").read_bytes())
+    (source / "statement.pdf").write_bytes((FIXTURES / "pdf_statement.txt").read_bytes())
+    monkeypatch.setattr(ghostfolio, "read_cash_account",
+                        Mock(side_effect=ghostfolio.GhostfolioAccessError("ghostfolio_unreachable")))
+    put = Mock()
+    monkeypatch.setattr(requests, "put", put)
+
+    errors = set()
+    with caplog.at_level("INFO"):
+        assert app.run_sync(errors) == 1
+    assert errors == {"ghostfolio_unreachable"}
+    assert "Cash: account update or readback failed" in caplog.text
+    assert "Cash phase not attempted" not in caplog.text
+    assert "ghostfolio_unreachable document=" not in caplog.text
+    post.assert_not_called()
+    put.assert_not_called()
 
 
 def test_cash_ignores_creation_cutoff_and_duplicates(settings, monkeypatch, tmp_path):

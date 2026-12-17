@@ -99,8 +99,8 @@ CORRECTION_DELAY_SECONDS = 150.0
 RECOVERY_WAITS = (0, 2, 5, 10)
 
 
-def snapshot_rows(config: _ReviewContext) -> list[dict[str, Any]]:
-    index = ghostfolio.read_activities(config["_settings"], config["_token"])
+def snapshot_rows(config: _ReviewContext, *, retry_transport: bool = True) -> list[dict[str, Any]]:
+    index = ghostfolio.read_activities(config["_settings"], config["_token"], retry_transport)
     if len(index.raw_rows) != len(index.rows):
         raise RuntimeError("activities_unavailable")
     return list(index.raw_rows)
@@ -131,7 +131,8 @@ def recovery_read(config: _ReviewContext, entry: ReviewJournalEntry) -> tuple[bo
         if wait:
             time.sleep(wait)
         try:
-            rows = snapshot_rows(config)
+            # This confirmation loop already has three retries.
+            rows = snapshot_rows(config, retry_transport=False)
             observed = next((row for row in rows if row["id"] == entry["activity id"]), None)
             if observed is not None and row_matches(observed, entry["after"]):
                 if conflicting_readback(rows, observed):

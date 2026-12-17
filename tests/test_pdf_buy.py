@@ -235,9 +235,10 @@ def test_security_lookup_from_real_buy(settings, monkeypatch, caplog, items, exp
     request = Mock(side_effect=get)
     monkeypatch.setattr(requests, "get", request)
     monkeypatch.setattr(requests, "post", Mock(side_effect=AssertionError("unexpected POST")))
+    monkeypatch.setattr(ghostfolio.time, "sleep", Mock())
     with caplog.at_level(logging.INFO):
         assert app.main() == expected
-    assert request.call_count == 3
+    assert request.call_count == (6 if isinstance(items, requests.Timeout) else 3)
     assert "sensitive-provider-detail" not in caplog.text
     assert "offline-bearer" not in caplog.text
     if reason is None:
@@ -456,7 +457,7 @@ def test_real_import_refuses_missing_readback_without_resend(settings, monkeypat
 
 
 @pytest.mark.parametrize("outcome", ["timeout", "http_error", "duplicates", "changed",
-                                     "failed_read", "unconfirmed_timeout", "rejected"])
+                                     "failed_read", "recovered_read", "unconfirmed_timeout", "rejected"])
 def test_import_confirmation_handles_uncertain_results(settings, monkeypatch, outcome):
     activity = Activity("target", "EXAMPLE.PA", "2025-02-03T00:00:00+00:00", Decimal("4"), Decimal("25.50"), Decimal("1"), "BD#v3#TESTACCOUNT:BUY:proof")
     row = {"id": "created", "accountId": "target", "comment": activity.comment, "type": "BUY", "date": activity.date,
@@ -470,20 +471,25 @@ def test_import_confirmation_handles_uncertain_results(settings, monkeypatch, ou
     statuses = {"http_error": 500, "rejected": 403}
     post = (Mock(side_effect=requests.Timeout()) if outcome in ("timeout", "unconfirmed_timeout")
             else Mock(return_value=Mock(status_code=statuses.get(outcome, 201))))
-    get = Mock(side_effect=requests.ConnectionError()) if outcome == "failed_read" else Mock(return_value=Mock(status_code=200, content=json.dumps({"count": len(rows), "activities": rows}).encode()))
+    response = Mock(status_code=200, content=json.dumps({"count": len(rows), "activities": rows}).encode())
+    get = Mock(return_value=response)
+    if outcome == "failed_read":
+        get.side_effect = requests.ConnectionError()
+    if outcome == "recovered_read":
+        get.side_effect = [requests.ReadTimeout(), response]
     sleep = Mock()
     monkeypatch.setattr(requests, "post", post)
     monkeypatch.setattr(requests, "get", get)
     monkeypatch.setattr(ghostfolio.time, "sleep", sleep)
-    if outcome in ("timeout", "http_error"):
+    if outcome in ("timeout", "http_error", "recovered_read"):
         ghostfolio.import_activities(settings, "offline", [activity])
-        sleep.assert_called_once_with(5)
+        sleep.assert_called_once_with(1 if outcome == "recovered_read" else 5)
     else:
         code = "ghostfolio_auth_failed HTTP 403" if outcome == "rejected" else "import_unconfirmed"
         with pytest.raises(RuntimeError, match=f"^{code}$"):
             ghostfolio.import_activities(settings, "offline", [activity])
     post.assert_called_once()
-    get.assert_called_once()
+    assert get.call_count == {"failed_read": 4, "recovered_read": 2}.get(outcome, 1)
 
 
 @pytest.mark.parametrize("mode", ["success", "mixed", "unreadable", "unconfirmed"])

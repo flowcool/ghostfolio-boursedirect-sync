@@ -42,9 +42,10 @@ def test_exchange_access_token_reports_redacted_failure(access_settings, monkeyp
         post = Mock(return_value=response)
         expected = f"ghostfolio_auth_failed HTTP {status}"
     monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(ghostfolio.time, "sleep", Mock())
 
     with caplog.at_level("DEBUG"), pytest.raises(ghostfolio.GhostfolioAccessError, match=f"^{expected}$"):
         ghostfolio.exchange_token(access_settings)
 
-    post.assert_called_once()
+    assert post.call_count == (4 if status is None else 1)
     assert access_token not in caplog.text

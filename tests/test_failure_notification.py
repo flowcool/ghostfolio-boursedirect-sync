@@ -298,10 +298,15 @@ def test_ghostfolio_access_failure_is_reported(monkeypatch, caplog, stage, statu
                Mock(status_code=status, content=b"secret-canary"))
     success = Mock(status_code=200, **{"json.return_value": {"authToken": "secret-canary"}})
     account = Mock(status_code=200, **{"json.return_value": [{"id": "test", "name": "target"}]})
-    monkeypatch.setattr(requests, "post", Mock(side_effect=[failure if stage == "exchange" else success]))
-    gets = {"exchange": [], "account": [failure], "activities": [account, failure]}
-    monkeypatch.setattr(requests, "get", Mock(side_effect=gets[stage]))
+    failures = [failure] * (4 if transport_error else 1)
+    post = Mock(side_effect=failures if stage == "exchange" else [success])
+    get = Mock(side_effect={"exchange": [], "account": failures, "activities": [account, *failures]}[stage])
+    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(app.ghostfolio.time, "sleep", Mock())
 
     assert app.main() == 1
     assert code in caplog.text
     assert "secret-canary" not in caplog.text
+    assert post.call_count == (len(failures) if stage == "exchange" else 1)
+    assert get.call_count == {"exchange": 0, "account": len(failures), "activities": 1 + len(failures)}[stage]

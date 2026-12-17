@@ -62,6 +62,7 @@ class RunSummary(TypedDict):
     excluded_rows: int
     excluded_documents: int
     cash_result: str
+    cash_started: bool
     review_state: ReviewState | None
 
 
@@ -449,6 +450,8 @@ def _sync_cash(run: RunState, acquired: Source, parsed: ParsedSource,
     # Run after activity confirmation; never resend an uncertain account PUT.
     cash_blocking_codes = errors | {code for code, events in actions.items() if events}
     if settings.cash_balance and not cash_blocking_codes:
+        run.summary["cash_started"] = True
+        run.summary["document_id"] = None
         cash_stage = "source evidence"
         try:
             if parsed.cash_incomplete or any(day is None or latest_closing is None or day >= latest_closing
@@ -463,6 +466,7 @@ def _sync_cash(run: RunState, acquired: Source, parsed: ParsedSource,
             cash_stage = "account update or readback"
             return ghostfolio.update_cash_balance(settings, resolved.token, resolved.account_id, balance.amount)
         except ghostfolio.GhostfolioAccessError:
+            log.warning("Cash: %s failed", cash_stage)
             raise
         except RuntimeError:
             errors.add("cash_unavailable")
@@ -494,8 +498,11 @@ def _summarize_failure(summary: RunSummary, errors: set[str], exc: Exception) ->
     # here and omit unexpected exception text, which can contain credentials.
     message = outcome.redacted_failure(exc)
     errors.add(message.split()[0])
-    log.error("%s document=%s", message, summary["document_id"])
-    if summary["cash_result"] == "unavailable" and "cash_unavailable" not in errors:
+    if summary["document_id"] is None:
+        log.error("%s", message)
+    else:
+        log.error("%s document=%s", message, summary["document_id"])
+    if summary["cash_result"] == "unavailable" and not summary["cash_started"] and "cash_unavailable" not in errors:
         log.info("Cash phase not attempted: activity phase did not complete")
     if os.environ.get("NOTICE_COVERAGE") == "1" and message in ("notice_source_unavailable", "notice_unreadable"):
         log.error("Notice coverage: incomplete=True; source acquisition failed")
@@ -532,7 +539,7 @@ def run_sync(errors: set[str], *, invalid_schedule: bool = False,
     summary = RunSummary(
         document_id=None, created=0, simulated=None, proposals=None, held=set(), review_counts={},
         review_disabled=False, corrected=0, other_accounts=0, unreadable=0, duplicates=0,
-        excluded_rows=0, excluded_documents=0, cash_result="not managed", review_state=None,
+        excluded_rows=0, excluded_documents=0, cash_result="not managed", cash_started=False, review_state=None,
     )
     try:
         if invalid_schedule:
