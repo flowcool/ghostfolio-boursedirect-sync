@@ -1,0 +1,34 @@
+name: Release tier label
+
+# Required check: a PR carries exactly one `release-tier:n0|n1|n2` label.
+# Rule: AGENTS.md "Release tier". Doubt means n2.
+# Renovate sets the label (renovate.json). Dependabot security PRs get it by hand.
+# Read-only: the job reads the label list from the event payload (data, passed by
+# environment variable) and checks out no code.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  group: release-tier-label-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require exactly one release-tier label
+        env:
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          count=$(printf '%s' "$LABELS" | jq '[.[] | select(test("^release-tier:n[012]$"))] | length')
+          other=$(printf '%s' "$LABELS" | jq '[.[] | select(startswith("release-tier:") and (test("^release-tier:n[012]$") | not))] | length')
+          echo "valid release-tier labels: $count; invalid release-tier:* labels: $other"
+          if [ "$count" -ne 1 ] || [ "$other" -ne 0 ]; then
+            echo "::error::Set exactly one label: release-tier:n0, release-tier:n1 or release-tier:n2 (doubt means n2). See AGENTS.md, Release tier."
+            exit 1
+          fi

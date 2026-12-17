@@ -78,6 +78,21 @@
       "dependencyDashboardApproval": true
     },
     {
+      "description": "Release tier (AGENTS.md): CI-only n0, patch/minor n1, major n2.",
+      "matchManagers": ["github-actions"],
+      "addLabels": ["release-tier:n0"]
+    },
+    {
+      "matchManagers": ["pip_requirements", "dockerfile", "custom.regex"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest", "rollback", "bump"],
+      "addLabels": ["release-tier:n1"]
+    },
+    {
+      "matchManagers": ["pip_requirements", "dockerfile", "custom.regex"],
+      "matchUpdateTypes": ["major"],
+      "addLabels": ["release-tier:n2"]
+    },
+    {
       "description": "Review Python image and CI updates together.",
       "matchManagers": ["dockerfile", "github-actions"],
       "matchPackageNames": ["python", "actions/python-versions"],

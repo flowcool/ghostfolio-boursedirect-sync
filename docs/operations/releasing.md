@@ -6,7 +6,30 @@ No GitHub workflow writes financial activities to Ghostfolio.
 This project delivers the qualified release and proof. Infra owns production
 image pins, deployment, host/NAS files, schedules, backup and monitoring.
 
+## Release tier
+
+Each PR carries exactly one label `release-tier:n0`, `n1` or `n2`. The required
+check `Release tier label` fails a PR with none or several. Doubt means n2. The
+release tier is the highest tier merged since the last stable tag. The rule is
+in [AGENTS.md](../../AGENTS.md#method-same-as-ibkr), "Release tier" and "Lab gate
+at release". The shared release runner in Infra executes the gate.
+
+| Tier | Changes | Release gate |
+|---|---|---|
+| `n0` | docs, CI, tests, release tooling | No RC, no lab. |
+| `n1` | security or base-image patch, reads, timeouts, read retries, logging | RC, then the short regression in both labs on the exact RC digest. |
+| `n2` | financial rules, identity or deduplication, writes, state or journal format, authentication, major runtime or Ghostfolio version | RC, then the full scenarios in both labs. |
+
+Renovate sets the label from `renovate.json`: GitHub Actions `n0`, patch, minor
+and digest updates of Python, base image and scheduler `n1`, major updates `n2`.
+Dependabot security PRs get no label automatically: the agent sets it by hand.
+A lab run before merge is optional feedback. It does not block a merge.
+
 ## Prepare and qualify
+
+Steps 4 and 5 apply to tier n1 and n2. For n1, use the short regression instead of
+the full scenarios. A tier n0 release needs neither. The tier above supersedes
+any earlier statement that every release runs the full scenarios.
 
 1. Review the final source and require green CI and the completed Pullfrog review.
 2. Run `Prepare release candidate image` on `main` with the intended `vX.Y.Z`.
