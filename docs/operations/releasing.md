@@ -17,8 +17,11 @@ at release". The shared release runner in Infra executes the gate.
 | Tier | Changes | Release gate |
 |---|---|---|
 | `n0` | docs, CI, tests, release tooling | No RC, no lab. Stable release without the qualification asset. |
-| `n1` | security or base-image patch, reads, timeouts, read retries, logging | RC, then the short regression in both labs on the exact RC digest. |
-| `n2` | financial rules, identity or deduplication, writes, state or journal format, authentication, major runtime or Ghostfolio version | RC, then the full scenarios in both labs. |
+| `n1` | security or base-image patch, reads, timeouts, read retries, logging | RC, then the smoke test on the empty lab on the exact RC digest. |
+| `n2` | financial rules, identity or deduplication, writes, state or journal format, authentication, major runtime or Ghostfolio version | RC, then the smoke test and the scenarios named in the PR. |
+
+Use `--golden` for a major Ghostfolio upgrade, a data migration, or a state or
+journal format change. It runs the full connector harness on both labs.
 
 Renovate sets the label from `renovate.json`: GitHub Actions `n0`, patch, minor
 and digest updates of Python, base image and scheduler `n1`, major updates `n2`.
@@ -38,37 +41,42 @@ qualification file, draft release). Do not run them.
    merged since the last stable release. A missing or duplicate label means n2.
    Set `--tier` by hand only to raise it. Never lower it.
 3. Plan (read-only). Give the full SHA of the pinned Infra commit, `--version vX.Y.Z`
-   and the reviewed `--commit`. The runner guide names the option for the Infra SHA:
+   and the reviewed `--commit`:
 
        python3 scripts/ghostfolio/release_run.py plan boursedirect --tier auto \
-         <Infra SHA option> --version vX.Y.Z --commit <sha> > plan.json
+         --infra-commit <infra-sha> --version vX.Y.Z --commit <sha> > plan.json
 
+   Add `--scenario folder` when an n2 change affects the real-document folder path.
    Read `tier`, `lab_mode`, `phases` and `tier_basis`. n0 has only the phase `stable`.
-4. Start (live). It needs Florent's GO and an operation reference. It lists the clean
-   Infra and product checkouts and the lab inputs `mapping_file` and `mapping_sha256`:
+4. Start (live). Give Florent's GO, the operation reference, and the clean Infra
+   and product checkouts. Use these five lab inputs for `folder` or `--golden`:
 
        python3 scripts/ghostfolio/release_run.py start plan.json <run-dir> \
          --approval "<ref>" --plan-sha256 $(sha256sum plan.json | cut -d' ' -f1) \
-         --operation-ref <ref> --product-checkout <dir> <Infra checkout option> <dir> \
-         --product-python <python> --lab-input mapping_file=<path> --lab-input mapping_sha256=<hex>
+         --operation-ref <ref> --product-checkout <dir> --infra-checkout <dir> \
+         --product-python <python> --lab-input mapping_file=<path> --lab-input mapping_sha256=<hex> \
+         --lab-input originals=<path> --lab-input import_document_id=<id> --lab-input switch_document_id=<id>
+
+   Use the Infra lab runbook to verify the originals and select two distinct BUY documents.
+   The n0 and smoke-only paths need no lab inputs.
 
 5. Follow with `status <run-dir>`. After an interruption or a held phase, run
    `resume <run-dir>`. The runner observes a pending phase first and never resends a write.
    A failed proof sets the status `held`; do not force it.
 
-`--reuse reuse.json` carries digest, mode and both lab records of an earlier run. It
-is valid only for the identical RC digest and only when its mode is at least as
-strong as the tier. Never reuse another image's proof.
+`--reuse reuse.json` carries the digest, mode, lab records and any scenario results
+from an earlier run. Reuse it for the identical RC digest when it covers the
+planned mode, labs and scenarios.
 
 | Tier | Phases | Lab |
 |---|---|---|
 | n0 | `stable` | none. The workflow builds natively and checks every change is `release-tier:n0`. |
-| n1 | `candidate`, `labs`, `attestation`, `stable` | the harness runs in full (no short mode yet) |
-| n2 | same | full scenarios in both labs |
+| n1 | `candidate`, `labs`, `attestation`, `stable` | smoke on the empty lab |
+| n2 | same | smoke and named scenarios on the empty lab, plus both labs if the plan uses `--golden` |
 
 The runner creates the RC prerelease `vX.Y.Z-rc.N`. `release-image.yml` builds, scans,
-signs and pushes the RC. The labs qualify the exact RC digest and both labs end
-stopped. The runner uploads `lab-qualification.json` to the RC. It then creates the
+signs and pushes the RC. The labs qualify the exact RC digest. The runner verifies
+that each lab it used has stopped and uploads `lab-qualification.json` to the RC. It then creates the
 stable release on the same commit. The workflow promotes the exact qualified digest
 to `X.Y.Z` and `latest`. It never rebuilds. The runner reads back both tags.
 A candidate name is immutable. If the RC build fails after the index exists, stop:
