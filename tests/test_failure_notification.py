@@ -307,6 +307,7 @@ def test_ghostfolio_access_failure_is_reported(monkeypatch, caplog, stage, statu
 
     assert app.main() == 1
     assert code in caplog.text
+    assert all("document=" not in line for line in caplog.text.splitlines() if code in line)
     assert "secret-canary" not in caplog.text
     assert post.call_count == (len(failures) if stage == "exchange" else 1)
     assert get.call_count == {"exchange": 0, "account": len(failures), "activities": 1 + len(failures)}[stage]

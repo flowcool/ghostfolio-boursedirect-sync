@@ -254,6 +254,7 @@ def _resolve_activities(run: RunState, acquired: Source, parsed: ParsedSource,
     settings, errors = run.settings, run.errors
     cutoff = settings.import_create_from
     matching = parsed.matching
+    run.summary["document_id"] = None
     # As in IBKR app.py:151, acquire and check source input before target lookup.
     token = ghostfolio.exchange_token(settings)
     account_id = ghostfolio.find_account(settings, token)
