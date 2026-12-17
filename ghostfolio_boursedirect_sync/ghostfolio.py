@@ -8,10 +8,11 @@ import logging
 import re
 import time
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from datetime import UTC, datetime
 from decimal import Decimal, localcontext
+from functools import partial
 from typing import cast
 from urllib.parse import quote
 
@@ -187,14 +188,26 @@ def _check_auth_status(response: requests.Response) -> None:
         raise GhostfolioAccessError(f"ghostfolio_auth_failed HTTP {response.status_code}")
 
 
-def read_activities(settings: Settings, token: str) -> ActivityIndex:
+def _retry_read(operation: str, send: Callable[[], requests.Response]) -> requests.Response:
+    """Retry safe requests only, using the IBKR ibkr.py:_ibkr_get pattern."""
+    for delay in (1, 2, 4):
+        try:
+            return send()
+        except (requests.ConnectionError, requests.Timeout):
+            log.warning("Ghostfolio %s: connection or timeout error; retry in %d s", operation, delay)
+            time.sleep(delay)
+    return send()
+
+
+def read_activities(settings: Settings, token: str, retry_transport: bool = True) -> ActivityIndex:
     """IBKR ghostfolio.py:208: one full GET, count check and no response-URL trust."""
     try:
-        response = requests.get(
+        send = partial(requests.get,
             f"{settings.ghost_host}/api/v1/activities",
             headers={"Authorization": f"Bearer {token}"},
             timeout=(10, 60), allow_redirects=False,
         )
+        response = _retry_read("activities", send) if retry_transport else send()
     except (requests.ConnectionError, requests.Timeout):
         raise GhostfolioAccessError("ghostfolio_unreachable") from None
     except requests.RequestException:
@@ -216,11 +229,11 @@ def lookup_symbol(settings: Settings, token: str, isin: str) -> str | None:
     different provider cannot supply the selected symbol. Never log API bodies.
     """
     try:
-        response = requests.get(
+        response = _retry_read("symbol lookup", lambda: requests.get(
             f"{settings.ghost_host}/api/v1/symbol/lookup",
             params={"query": isin}, headers={"Authorization": f"Bearer {token}"},
             timeout=(10, 60), allow_redirects=False,
-        )
+        ))
     except (requests.ConnectionError, requests.Timeout):
         raise GhostfolioAccessError("ghostfolio_unreachable") from None
     except requests.RequestException:
@@ -255,12 +268,13 @@ def exchange_token(settings: Settings) -> str:
     if settings.ghost_token is not None:
         return settings.ghost_token
     try:
-        response = requests.post(
+        # Anonymous login validates an existing token and signs a JWT.
+        response = _retry_read("token exchange", lambda: requests.post(
             f"{settings.ghost_host}/api/v1/auth/anonymous",
             json={"accessToken": settings.ghost_access_token},
             timeout=(10, 30),
             allow_redirects=False,
-        )
+        ))
     except (requests.ConnectionError, requests.Timeout):
         raise GhostfolioAccessError("ghostfolio_unreachable") from None
     except requests.RequestException:
@@ -386,11 +400,12 @@ def update_reviewed_activity(settings: Settings, token: str, payload: dict[str, 
 def read_cash_account(settings: Settings, token: str, account_id: str) -> dict[str, object]:
     """Read exact native account fields. Reject missing or redacted evidence."""
     try:
-        response = requests.get(
+        response = _retry_read("cash account", lambda: requests.get(
             f"{settings.ghost_host}/api/v1/account/{quote(account_id, safe='')}",
             headers={"Authorization": f"Bearer {token}"},
-            timeout=(10, 60), allow_redirects=False,
-        )
+            # Match the IBKR account-detail read limit.
+            timeout=(10, 120), allow_redirects=False,
+        ))
         _check_auth_status(response)
         if not 200 <= response.status_code < 300:
             raise RuntimeError("cash_unavailable")
@@ -411,7 +426,7 @@ def read_cash_account(settings: Settings, token: str, account_id: str) -> dict[s
 def update_cash_balance(settings: Settings, token: str, account_id: str, balance: Decimal) -> str:
     """Port of IBKR ghostfolio.py:651–729; exact Decimal and confirmed readback.
 
-    Omit optional comment and tags to retain them. No redirect or retry.
+    Omit optional comment and tags to retain them. Send the PUT once.
     Never log response bodies, account metadata or transport exception text.
     """
     if not balance.is_finite():
@@ -445,12 +460,12 @@ def update_cash_balance(settings: Settings, token: str, account_id: str, balance
 
 def find_account(settings: Settings, token: str) -> str:
     try:
-        response = requests.get(
+        response = _retry_read("account list", lambda: requests.get(
             f"{settings.ghost_host}/api/v1/account",
             headers={"Authorization": f"Bearer {token}"},
             timeout=(10, 120),
             allow_redirects=False,
-        )
+        ))
     except (requests.ConnectionError, requests.Timeout):
         raise GhostfolioAccessError("ghostfolio_unreachable") from None
     except requests.RequestException:

@@ -98,6 +98,38 @@ def test_pending_request_never_resends_and_simulation_cannot_settle(settings, tm
         review_files.close_review(state)
 
 
+def test_correction_confirmation_has_one_retry_schedule(settings, tmp_path, monkeypatch):
+    row, event, events = sample()
+    row["fee"] = 1
+    events[event.comment]["brokerage"] = "1"
+    events[event.comment]["values"]["fee"] = "1.30"
+    events[event.comment]["payload"]["fee"] = Decimal("1.30")
+    waits = review_executor.RECOVERY_WAITS
+    _, sender = transport(monkeypatch, row)
+    monkeypatch.setattr(review_executor, "RECOVERY_WAITS", waits)
+    original_get = requests.get
+    timed_out = Mock(side_effect=requests.ReadTimeout())
+    sleep = Mock()
+
+    def get(*args, **kwargs):
+        if sender.called and timed_out.call_count < 4:
+            return timed_out(*args, **kwargs)
+        return original_get(*args, **kwargs)
+
+    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(review_executor.time, "sleep", sleep)
+    state = review_files.open_review(str(tmp_path / "review.yaml"), [])
+    try:
+        result = review_executor.process_review(state, replace(settings, dry_run=False), "token", events)
+        assert result.blocked_accounts == {"target"}
+        assert next(iter(state["journal"]["entries"].values()))["status"] == "pending"
+        assert timed_out.call_count == 4
+        assert [call.args[0] for call in sleep.call_args_list] == [2, 5, 10]
+        sender.assert_called_once()
+    finally:
+        review_files.close_review(state)
+
+
 def test_extra_matching_readback_keeps_request_pending(settings, tmp_path, monkeypatch):
     row, event, events = sample()
     row["fee"] = 1
