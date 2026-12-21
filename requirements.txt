@@ -1,14 +1,14 @@
 # Runtime closure selected from the pinned ibkr source. No dev tools in the image.
 certifi==2026.11.20
 charset-normalizer==3.5.3
-idna==3.20
+idna==3.21
 PyYAML==6.0.4
 requests==2.34.2
 urllib3==2.8.0
 
 # Isolated Apprise worker closure from the pinned IBKR source.
-apprise==2.3.0
+apprise==2.4.0
 click==8.5.1
-markdown==3.11.3
+markdown==3.11.4
 oauthlib==4.0.1
 requests-oauthlib==2.0.0
