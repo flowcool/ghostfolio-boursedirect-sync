@@ -144,9 +144,9 @@ your own project. This project: `ghostfolio-boursedirect-sync`.
   Do not run application tests, image builds or scans, dependency review or CodeQL
   for such a PR. Code PRs retain those checks and the current CodeQL error and
   medium-or-higher security thresholds. The required `analyze` job enforces them. Open the PR
-  as a draft. Mark it ready after the final push. After a later push, run
-  `gh pr ready <n> --undo`, then `gh pr ready <n>` again. This also applies to
-  bot and docs-only PRs. See [PR steps](CONTRIBUTING.md#pull-requests).
+  as a draft. Mark it ready after the final push. Renovate pushes start the
+  security checks automatically. For other PRs, run `gh pr ready <n> --undo`,
+  then `gh pr ready <n>` after a later push. See [PR steps](CONTRIBUTING.md#pull-requests).
   The required CodeQL and Dependency Review results belong to that head.
   PR images build and scan AMD64; candidates keep AMD64 and ARM64.
   Then run `~/.agents/bin/pr-ship <n> --repo

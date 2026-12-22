@@ -37,8 +37,8 @@ applies. Record the lab gate proof when AGENTS.md requires it.
 
 - [ ] Merge `main` into the branch before the first push.
 - [ ] Open as a draft. Mark ready after the final push to run the required CodeQL
-      and Dependency Review checks. After any later push, use `gh pr ready <n> --undo`
-      then `gh pr ready <n>` again. A new head cannot merge without these results.
+      and Dependency Review checks. Renovate PRs start these checks on push. For other
+      PRs, run `gh pr ready <n> --undo`, then `gh pr ready <n>` after a later push.
 - [ ] Require green CI and apply the [review rules](../AGENTS.md#method-same-as-ibkr).
 - [ ] For required reviews, read the general review and all threads. Address every remark, including
       cleanup, as required by AGENTS.md, and record the review link and
