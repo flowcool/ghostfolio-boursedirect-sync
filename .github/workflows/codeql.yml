@@ -39,23 +39,29 @@ jobs:
       && (github.event_name != 'pull_request'
       || (github.event.action == 'synchronize'
       && github.event.pull_request.user.login == 'renovate[bot]')
-      || (github.event.action != 'synchronize' && !github.event.pull_request.draft))
-      && (needs.scope.result != 'success' || needs.scope.outputs.code != 'false') }}
+      || (github.event.action != 'synchronize' && !github.event.pull_request.draft)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
       security-events: write
+    env:
+      # Start the job on docs PRs so GitHub publishes its required check name.
+      RUN_CODEQL: ${{ needs.scope.result != 'success' || needs.scope.outputs.code != 'false' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: ${{ env.RUN_CODEQL == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      - if: ${{ env.RUN_CODEQL == 'true' }}
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: python
-      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      - if: ${{ env.RUN_CODEQL == 'true' }}
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           output: sarif-results
           wait-for-processing: true
-      - name: Enforce CodeQL error and security thresholds
+      - if: ${{ env.RUN_CODEQL == 'true' }}
+        name: Enforce CodeQL error and security thresholds
         run: python3 .github/scripts/check-codeql.py sarif-results
