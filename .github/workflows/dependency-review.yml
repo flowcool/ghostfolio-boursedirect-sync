@@ -19,7 +19,8 @@ concurrency:
 
 jobs:
   dependency-review:
-    # GitHub accepts skipped required checks. Give ignored pushes a different check name.
+    # GitHub accepts skipped required checks. It shows the raw name expression for
+    # skipped jobs, so an ignored push cannot report the required check name.
     name: >-
       ${{ github.event.action == 'synchronize'
       && github.event.pull_request.user.login != 'renovate[bot]'

@@ -61,10 +61,8 @@ A PR opened ready for review starts both security workflows at once. Opening a
 draft skips these jobs. Pushes to Renovate PRs start both workflows
 automatically. Other PRs, including Dependabot and documentation-only PRs, need
 the two commands above after a push. Reopening a PR does not start these workflows.
-The own-image README update can automerge only after the current head has its
-required check results.
 Documentation-only PRs still skip application and security analysis. The opening
-or ready event records their required scope results.
+event, ready event or push to a Renovate PR records the required scope results.
 
 CI checks the typed package, the retained offline suite, documentation links,
 whitespace, the native image and dependency security. Follow the

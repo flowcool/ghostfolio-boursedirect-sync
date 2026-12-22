@@ -14,10 +14,9 @@ becomes ready. Opening a draft skips these jobs.
 CodeQL blocks errors and medium-or-higher security findings. Dependency Review
 blocks new moderate-or-higher findings, including development dependencies.
 Follow the [PR procedure](../CONTRIBUTING.md#pull-requests), also for bot PRs.
-A later push needs a new draft-to-ready transition. Missing results on that head
-block merge under the existing strict required checks. Documentation-only PRs
-keep their scope exemption. Their required scope results still need an opening
-or ready event.
+A push to a Renovate PR starts both workflows. For other PRs, a later push
+needs a new draft-to-ready transition. Missing required results on that head
+block the merge. Documentation-only PRs keep their scope exemption.
 All workflows use read-only repository access unless a specific job needs a
 narrower permission grant.
 
