@@ -1,9 +1,9 @@
 name: CodeQL
 
 on:
-  # Required on the final PR head. A later push needs a new draft -> ready transition.
+  # Renovate rebases trigger checks. Other pushes need a new draft -> ready transition.
   pull_request:
-    types: [opened, ready_for_review]
+    types: [opened, ready_for_review, synchronize]
   workflow_call:
   schedule:
     - cron: "41 4 * * 1"
@@ -12,16 +12,35 @@ permissions:
   contents: read
 
 concurrency:
-  group: codeql-${{ github.event.pull_request.number || github.run_id }}
+  group: >-
+    ${{ github.event.action == 'synchronize'
+    && github.event.pull_request.user.login != 'renovate[bot]'
+    && format('codeql-ignored-{0}', github.event.pull_request.number)
+    || format('codeql-{0}', github.event.pull_request.number || github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   scope:
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    if: >-
+      ${{ github.event_name != 'pull_request'
+      || (github.event.action == 'synchronize'
+      && github.event.pull_request.user.login == 'renovate[bot]')
+      || (github.event.action != 'synchronize' && !github.event.pull_request.draft) }}
     uses: ./.github/workflows/pr-scope.yml
   analyze:
+    # GitHub accepts skipped required checks. Give ignored pushes a different check name.
+    name: >-
+      ${{ github.event.action == 'synchronize'
+      && github.event.pull_request.user.login != 'renovate[bot]'
+      && 'analyze (ignored push)' || 'analyze' }}
     needs: scope
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.scope.result != 'success' || needs.scope.outputs.code != 'false') }}
+    if: >-
+      ${{ !cancelled()
+      && (github.event_name != 'pull_request'
+      || (github.event.action == 'synchronize'
+      && github.event.pull_request.user.login == 'renovate[bot]')
+      || (github.event.action != 'synchronize' && !github.event.pull_request.draft))
+      && (needs.scope.result != 'success' || needs.scope.outputs.code != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

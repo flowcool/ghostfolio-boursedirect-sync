@@ -57,11 +57,12 @@ CodeQL and Dependency Review on the final head. After each later push, run
 `gh pr ready <n> --undo`, then `gh pr ready <n>` again. The strict required checks
 block merge until that head has results. Other PR checks still run on each push.
 
-This step also applies to Renovate, Dependabot and documentation-only PRs.
 A PR opened ready for review starts both security workflows at once. Opening a
-draft skips these jobs. A later push to any ready PR still needs the two commands
-above. Reopening a PR does not start these workflows. The own-image README update
-can automerge only after the current head has its required check results.
+draft skips these jobs. Pushes to Renovate PRs start both workflows
+automatically. Other PRs, including Dependabot and documentation-only PRs, need
+the two commands above after a push. Reopening a PR does not start these workflows.
+The own-image README update can automerge only after the current head has its
+required check results.
 Documentation-only PRs still skip application and security analysis. The opening
 or ready event records their required scope results.
 

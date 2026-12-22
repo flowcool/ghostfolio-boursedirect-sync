@@ -1,21 +1,34 @@
 name: Dependency Review
 
 on:
-  # Run dependency checks only when the PR head is ready for review.
+  # Renovate rebases trigger checks. Other pushes need a new draft -> ready transition.
   pull_request:
-    types: [opened, ready_for_review]
+    types: [opened, ready_for_review, synchronize]
   workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: dependency-review-${{ github.event.pull_request.number || github.run_id }}
+  group: >-
+    ${{ github.event.action == 'synchronize'
+    && github.event.pull_request.user.login != 'renovate[bot]'
+    && format('dependency-review-ignored-{0}', github.event.pull_request.number)
+    || format('dependency-review-{0}', github.event.pull_request.number || github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   dependency-review:
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    # GitHub accepts skipped required checks. Give ignored pushes a different check name.
+    name: >-
+      ${{ github.event.action == 'synchronize'
+      && github.event.pull_request.user.login != 'renovate[bot]'
+      && 'dependency-review (ignored push)' || 'dependency-review' }}
+    if: >-
+      ${{ github.event_name != 'pull_request'
+      || (github.event.action == 'synchronize'
+      && github.event.pull_request.user.login == 'renovate[bot]')
+      || (github.event.action != 'synchronize' && !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
