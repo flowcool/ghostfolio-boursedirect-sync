@@ -4,7 +4,8 @@
 
 Community Docker connector. It imports Bourse Direct (PEA, PEA-PME) operations
 into Ghostfolio. It is Docker-first. Every setting comes from ENV. It runs
-unattended with `docker compose up -d`. The target contract is the sibling fork
+unattended with `docker compose up -d`. The product is the public release; the
+maintainer's own instance is one user of it, not the product. The target contract is the sibling fork
 `../ghostfolio-ibkr-sync`: `CRON`, `DRY_RUN` on by default, `APPRISE_URLS`,
 additive and deduplicated import. Before you add a mechanism, cite the line of
 ibkr or degiro that does the same thing. If no sibling line exists, stop and ask, except for BD adaptations already
