@@ -170,10 +170,9 @@ your own project. This project: `ghostfolio-boursedirect-sync`.
   orchestration in their own modules; do not compress them into one file.
 - Use the labs under the Project boundaries rules above. A dedicated BD test
   container is allowed as an isolated lab.
-- Build the candidate image once. Require empty and golden lab scenarios to
-  pass on its digest. Publish that exact image without rebuilding. No mandatory
-  RC channel. Reuse applicable IBKR checks. Publication and production writes
-  need Florent's go.
+- Build the candidate image once. Apply "Lab gate at release" above to its digest.
+  Publish that exact image without rebuilding. Reuse applicable IBKR checks.
+  Publication and production writes need Florent's go.
 - Docs: README, one spec, AGENTS.md. History stays in Git. No new plan, review
   or contract files.
 - Public front door: README.md (English) and README.fr.md (French) stay short and
@@ -239,6 +238,7 @@ configuration and resets. Keep reservations, separate credentials, retained
 proof, stop on uncertainty without automatic resend, and final stop verification.
 Broker access, production, publication and removal of stack containers,
 volumes, recovery copies or proof retain separate authority. One-shot test
-containers are not proof: the lab host daily `docker-oneshot-gc` removes them
-after 24 h and keeps the newest per name family (Florent 2026-11-06). This scope overrides generic write-approval rules
+containers are not proof: save their evidence to files and create them with
+`--rm`. Remove any survivor by exact ID before session close. No garbage
+collector removes them (Florent 2026-11-30). This scope overrides generic write-approval rules
 for these two labs only.
